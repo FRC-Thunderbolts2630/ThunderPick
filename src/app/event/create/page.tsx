@@ -8,11 +8,12 @@ import { CSVRowData } from "@/app/lib/types";
 import Summarizer from "@/app/ui/event/summarizer";
 import SaveModal from "@/app/ui/event/save-modal";
 import Alert from "@/app/ui/alert";
-import SavedPicklistsSidebar from "@/app/ui/event/saved-picklists-sidebar";
+import SavedPicklistsSidebar, { savePicklistToStorage } from "@/app/ui/event/saved-picklists-sidebar";
 import ComputedColumnModal, { ComputedColumn } from "@/app/ui/event/computed-column-modal";
 
 const STORAGE_KEY = 'thunderpick_table_state';
 const COMPUTED_COLUMNS_KEY = 'thunderpick_computed_columns';
+const SAVED_PICKLISTS_KEY = 'thunderpick_saved_picklists';
 
 export default function Page() {
     const [error, setError] = useState<string | null>(null);
@@ -28,25 +29,72 @@ export default function Page() {
     const [sidebarRefreshKey, setSidebarRefreshKey] = useState(0);
     const [computedColumns, setComputedColumns] = useState<ComputedColumn[]>([]);
     const [isComputedColumnModalOpen, setComputedColumnModalOpen] = useState(false);
+    const [editingColumn, setEditingColumn] = useState<ComputedColumn | null>(null);
+    const [currentPicklistName, setCurrentPicklistName] = useState<string | null>(null);
+    const [currentPicklistId, setCurrentPicklistId] = useState<string | null>(null);
+    const [isSaveAsNew, setIsSaveAsNew] = useState(false);
 
     // Load state from localStorage on mount
     useEffect(() => {
         if (typeof window !== 'undefined') {
             try {
                 const saved = localStorage.getItem(STORAGE_KEY);
+                let hasLoadedState = false;
+
                 if (saved) {
                     const state = JSON.parse(saved);
-                    setCSVData(state.csvData || []);
-                    setCSVFields(state.csvFields || []);
-                    setSortOrder(state.sortOrder || "Picklist Order");
-                    setSortDirection(state.sortDirection || 'asc');
-                    setShowTable(state.showTable || false);
+                    // Only load if there's actual data
+                    if (state.showTable && state.csvData && state.csvData.length > 0) {
+                        setCSVData(state.csvData);
+                        setCSVFields(state.csvFields || []);
+                        setSortOrder(state.sortOrder || "Picklist Order");
+                        setSortDirection(state.sortDirection || 'asc');
+                        setShowTable(true);
+                        hasLoadedState = true;
+                    }
                 }
 
-                // Load computed columns
-                const savedComputedColumns = localStorage.getItem(COMPUTED_COLUMNS_KEY);
-                if (savedComputedColumns) {
-                    setComputedColumns(JSON.parse(savedComputedColumns));
+                // If no current state was loaded, try to auto-restore the most recent saved picklist
+                if (!hasLoadedState) {
+                    const savedPicklistsStr = localStorage.getItem(SAVED_PICKLISTS_KEY);
+                    if (savedPicklistsStr) {
+                        const savedPicklists = JSON.parse(savedPicklistsStr);
+                        if (Array.isArray(savedPicklists) && savedPicklists.length > 0) {
+                            // Find the most recent picklist by timestamp
+                            const mostRecent = savedPicklists.reduce((latest: any, current: any) => {
+                                return (current.timestamp > latest.timestamp) ? current : latest;
+                            });
+
+                            // Auto-load the most recent picklist
+                            if (mostRecent && mostRecent.data && mostRecent.data.length > 0) {
+                                setCSVData(mostRecent.data);
+                                setCSVFields(mostRecent.fields || []);
+                                setSortOrder(mostRecent.sortOrder || "Picklist Order");
+                                setSortDirection(mostRecent.sortDirection || 'asc');
+                                setCurrentPicklistName(mostRecent.name);
+                                setCurrentPicklistId(mostRecent.id);
+                                setShowTable(true);
+                                hasLoadedState = true;
+
+                                // Load computed columns from the picklist if available
+                                if (mostRecent.computedColumns) {
+                                    setComputedColumns(mostRecent.computedColumns.map((col: any) => ({
+                                        name: col.name,
+                                        formula: col.formula,
+                                        type: col.type || 'numeric'
+                                    })));
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Load computed columns from general storage if not already loaded from picklist
+                if (!hasLoadedState || !saved) {
+                    const savedComputedColumns = localStorage.getItem(COMPUTED_COLUMNS_KEY);
+                    if (savedComputedColumns) {
+                        setComputedColumns(JSON.parse(savedComputedColumns));
+                    }
                 }
             } catch (e) {
                 console.error('Failed to load state from localStorage:', e);
@@ -57,14 +105,17 @@ export default function Page() {
 
     // Save state to localStorage whenever it changes
     useEffect(() => {
-        if (typeof window !== 'undefined' && isStateLoaded && showTable) {
+        if (typeof window !== 'undefined' && isStateLoaded) {
             try {
+                // Always save the current state, even if showTable is false
+                // This ensures state persistence across page reloads
                 const state = {
                     csvData,
                     csvFields,
                     sortOrder,
                     sortDirection,
-                    showTable
+                    showTable,
+                    timestamp: Date.now() // Add timestamp for tracking
                 };
                 localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
             } catch (e) {
@@ -85,7 +136,12 @@ export default function Page() {
     }, [computedColumns, isStateLoaded]);
 
     // Evaluate a formula for a given row
-    const evaluateFormula = (formula: string, row: CSVRowData, fields: string[], columnType: 'numeric' | 'boolean' = 'numeric'): number | string | null => {
+    const evaluateFormula = (formula: string, row: CSVRowData, fields: string[], columnType: 'numeric' | 'boolean' | 'text' = 'numeric'): number | string | null => {
+        // For text columns, return empty string (will be filled by user later)
+        if (columnType === 'text') {
+            return '';
+        }
+
         try {
             // Replace column names with actual values
             let expression = formula;
@@ -122,6 +178,10 @@ export default function Page() {
                 }
             }
 
+            // Convert ^ to ** for exponentiation (power operations)
+            // This allows users to write: x ^ 2, x ^ 0.5 (square root), (a + b) ^ 1.5
+            expression = expression.replace(/\^/g, '**');
+
             // Evaluate the expression safely
             const result = Function('"use strict"; return (' + expression + ')')();
 
@@ -151,10 +211,19 @@ export default function Page() {
             const updatedRow = { ...row };
 
             for (const column of columns) {
+                const key = column.name.toLowerCase().replace(/\s+/g, '');
+
+                // For text columns, preserve existing values (only set if not already present)
+                if (column.type === 'text') {
+                    if (updatedRow[key] === undefined) {
+                        updatedRow[key] = '';
+                    }
+                    continue;
+                }
+
+                // For numeric and boolean columns, evaluate the formula
                 const value = evaluateFormula(column.formula, row, fields, column.type);
                 if (value !== null) {
-                    // Store with normalized key
-                    const key = column.name.toLowerCase().replace(/\s+/g, '');
                     updatedRow[key] = value;
                 }
             }
@@ -171,17 +240,22 @@ export default function Page() {
 
     // Handle adding a new computed column
     const handleAddComputedColumn = (column: ComputedColumn) => {
-        // Check if a column with this name already exists
-        const existingIndex = computedColumns.findIndex(c => c.name === column.name);
+        // Check if we're editing an existing column (by checking if editingColumn is set)
+        const isEditing = !!editingColumn;
+        const oldColumnName = editingColumn?.name;
+        const nameChanged = isEditing && oldColumnName !== column.name;
 
         let newComputedColumns: ComputedColumn[];
         let message: string;
 
-        if (existingIndex >= 0) {
-            // Overwrite existing column
-            newComputedColumns = [...computedColumns];
-            newComputedColumns[existingIndex] = column;
-            message = `Computed column "${column.name}" updated successfully!`;
+        if (isEditing) {
+            // Update existing column
+            newComputedColumns = computedColumns.map(c =>
+                c.name === oldColumnName ? column : c
+            );
+            message = nameChanged
+                ? `Computed column renamed from "${oldColumnName}" to "${column.name}" and updated successfully!`
+                : `Computed column "${column.name}" updated successfully!`;
         } else {
             // Add new column
             newComputedColumns = [...computedColumns, column];
@@ -192,28 +266,67 @@ export default function Page() {
         const computedColumnNames = computedColumns.map(c => c.name);
         const baseFields = csvFields.filter(field => !computedColumnNames.includes(field));
 
-        // Strip all computed columns from data to get clean base
-        const baseData = csvData.map(row => {
+        // Strip non-text computed columns from data to get clean base
+        // Preserve text column values as they are manually entered by users
+        let baseData = csvData.map(row => {
             const newRow = { ...row };
             computedColumns.forEach(col => {
-                const dataKey = col.name.toLowerCase().replace(/\s+/g, '');
-                const matchingKey = Object.keys(newRow).find(
-                    key => key.toLowerCase() === dataKey
-                );
-                if (matchingKey) {
-                    delete newRow[matchingKey];
+                // Only strip non-text columns (numeric/boolean need recomputation)
+                if (col.type !== 'text') {
+                    const dataKey = col.name.toLowerCase().replace(/\s+/g, '');
+                    const matchingKey = Object.keys(newRow).find(
+                        key => key.toLowerCase() === dataKey
+                    );
+                    if (matchingKey) {
+                        delete newRow[matchingKey];
+                    }
                 }
             });
             return newRow;
         });
 
+        // If name changed, migrate text column data from old key to new key
+        if (nameChanged && column.type === 'text') {
+            const oldKey = oldColumnName!.toLowerCase().replace(/\s+/g, '');
+            const newKey = column.name.toLowerCase().replace(/\s+/g, '');
+
+            baseData = baseData.map(row => {
+                const newRow = { ...row };
+                const matchingOldKey = Object.keys(newRow).find(
+                    key => key.toLowerCase() === oldKey
+                );
+                if (matchingOldKey) {
+                    // Copy value to new key
+                    newRow[newKey] = newRow[matchingOldKey];
+                    // Delete old key
+                    delete newRow[matchingOldKey];
+                }
+                return newRow;
+            });
+        }
+
         // Reapply all computed columns (including the new/updated one)
         const updatedData = applyComputedColumns(baseData, newComputedColumns, baseFields);
-        const updatedFields = getFieldsWithComputedColumns(baseFields, newComputedColumns);
+
+        // Update fields array, preserving column position
+        let updatedFields: string[];
+        if (nameChanged && oldColumnName) {
+            // Replace old name with new name at the same position
+            updatedFields = csvFields.map(field =>
+                field === oldColumnName ? column.name : field
+            );
+        } else if (isEditing) {
+            // Just keep the same fields (name didn't change)
+            updatedFields = csvFields;
+        } else {
+            // Adding new column - append to end
+            updatedFields = getFieldsWithComputedColumns(baseFields, newComputedColumns);
+        }
 
         setComputedColumns(newComputedColumns);
         setCSVData(updatedData);
         setCSVFields(updatedFields);
+        setEditingColumn(null); // Clear editing state
 
         setAlertInfo(["Success", message]);
     };
@@ -241,6 +354,8 @@ export default function Page() {
 
             setCSVData(dataWithComputedColumns);
             setCSVFields(fieldsWithComputedColumns);
+            setCurrentPicklistId(null); // Clear current picklist ID for fresh upload
+            setCurrentPicklistName(null); // Clear current picklist name for fresh upload
             setShowTable(true);
             setIsProcessing(false);
         } catch (err) {
@@ -483,15 +598,19 @@ export default function Page() {
         const baseFields = csvFields.filter(field => !computedColumnNames.includes(field));
 
         // Strip ALL computed column values from data to get base data
+        // Preserve text columns except the one being deleted
         const baseData = csvData.map(row => {
             const newRow = { ...row };
             computedColumns.forEach(col => {
-                const dataKey = col.name.toLowerCase().replace(/\s+/g, '');
-                const matchingKey = Object.keys(newRow).find(
-                    key => key.toLowerCase() === dataKey
-                );
-                if (matchingKey) {
-                    delete newRow[matchingKey];
+                // Strip non-text columns and the column being deleted
+                if (col.type !== 'text' || col.name === columnName) {
+                    const dataKey = col.name.toLowerCase().replace(/\s+/g, '');
+                    const matchingKey = Object.keys(newRow).find(
+                        key => key.toLowerCase() === dataKey
+                    );
+                    if (matchingKey) {
+                        delete newRow[matchingKey];
+                    }
                 }
             });
             return newRow;
@@ -522,6 +641,15 @@ export default function Page() {
         setAlertInfo(["Success", `Deleted computed column "${columnName}"`]);
     };
 
+    // Handle editing a computed column
+    const handleEditComputedColumn = (columnName: string) => {
+        const column = computedColumns.find(col => col.name === columnName);
+        if (column) {
+            setEditingColumn(column);
+            setComputedColumnModalOpen(true);
+        }
+    };
+
     // Load a saved picklist from sidebar
     const handleLoadPicklist = (picklist: any) => {
         setCSVData(picklist.data);
@@ -534,13 +662,54 @@ export default function Page() {
             setComputedColumns(picklist.computedColumns);
         }
 
+        // Store the current picklist ID and name for save functionality
+        setCurrentPicklistId(picklist.id);
+        setCurrentPicklistName(picklist.name);
+
         setShowTable(true);
         setAlertInfo(["Success", `Loaded picklist "${picklist.name}"`]);
     };
 
-    // Refresh sidebar after save
-    const handleSaveComplete = () => {
+    // Refresh sidebar after save and update current picklist state
+    const handleSaveComplete = (name: string, id: string) => {
+        setCurrentPicklistName(name);
+        setCurrentPicklistId(id);
+        setIsSaveAsNew(false); // Reset the flag after save
         setSidebarRefreshKey(prev => prev + 1);
+    };
+
+    // Handle instant save for existing picklist
+    const handleInstantSave = () => {
+        if (!currentPicklistId || !currentPicklistName) {
+            // No current picklist, open modal
+            setIsSaveAsNew(false);
+            setModalStatus(true);
+            return;
+        }
+
+        // Save instantly using the existing ID
+        const result = savePicklistToStorage(
+            currentPicklistName,
+            csvData,
+            csvFields,
+            sortOrder,
+            sortDirection,
+            computedColumns,
+            currentPicklistId
+        );
+
+        if (result.success && result.id && result.name) {
+            setAlertInfo(["Success", "Picklist saved successfully!"]);
+            handleSaveComplete(result.name, result.id);
+        } else {
+            setAlertInfo(["Error", "Failed to save picklist."]);
+        }
+    };
+
+    // Handle save as new
+    const handleSaveAsNew = () => {
+        setIsSaveAsNew(true);
+        setModalStatus(true);
     };
 
     if (showTable) {
@@ -549,19 +718,16 @@ export default function Page() {
                 <SavedPicklistsSidebar
                     key={sidebarRefreshKey}
                     onLoad={handleLoadPicklist}
+                    onSave={handleInstantSave}
+                    onSaveAs={handleSaveAsNew}
                 />
                 {alertMessage && <Alert color={alertType as "Error" | "Success"} message={alertMessage} />}
                 <div className="flex flex-col items-center justify-center gap-3 md:gap-4 md:flex-none md:grid md:grid-cols-5 w-4/5 md:w-11/12 h-2/5 md:h-[14%] -mt-1">
                     <div className="flex flex-col items-start justify-center">
                         <h1 className={`${rethinkSans.className} text-[56px] md:text-7xl font-extrabold`} style={{ color: '#006400' }}>ThunderPick</h1>
-                        <button
-                            className="text-sm underline font-medium mt-2 md:mt-3 bg-transparent"
-                            style={{ color: '#228B22' }}
-                            onMouseEnter={(e) => e.currentTarget.style.color = '#2E8B57'}
-                            onMouseLeave={(e) => e.currentTarget.style.color = '#228B22'}
-                            onClick={() => setModalStatus(true)}>
-                            Save Picklist
-                        </button>
+                        <p className="text-sm md:text-base text-gray-400 mt-1">
+                            Picklist: <span className={currentPicklistName ? "text-green-400 font-semibold" : "text-gray-500"}>{currentPicklistName || "Unsaved"}</span>
+                        </p>
                     </div>
                     <div className="flex flex-col items-center justify-center gap-2">
                         <label htmlFor="csv-update" className="cursor-pointer">
@@ -578,14 +744,6 @@ export default function Page() {
                             disabled={isProcessing}
                             className="hidden"
                         />
-                        <button
-                            className="text-xs underline font-medium bg-transparent"
-                            style={{ color: '#228B22' }}
-                            onMouseEnter={(e) => e.currentTarget.style.color = '#2E8B57'}
-                            onMouseLeave={(e) => e.currentTarget.style.color = '#228B22'}
-                            onClick={() => setComputedColumnModalOpen(true)}>
-                            Add Computed Column
-                        </button>
                     </div>
                     <Summarizer
                         bestPick={bestPick as any}
@@ -610,6 +768,8 @@ export default function Page() {
                         onColumnSort={handleColumnSort}
                         computedColumns={computedColumns}
                         onDeleteComputedColumn={handleDeleteComputedColumn}
+                        onEditComputedColumn={handleEditComputedColumn}
+                        onAddColumn={() => setComputedColumnModalOpen(true)}
                     />
                 </div>
                 <div className={isModalOpen ? '' : 'hidden'}>
@@ -619,7 +779,13 @@ export default function Page() {
                         sortOrder={sortOrder}
                         sortDirection={sortDirection}
                         computedColumns={computedColumns}
-                        setModalStatus={setModalStatus}
+                        currentPicklistName={currentPicklistName}
+                        currentPicklistId={isSaveAsNew ? null : currentPicklistId}
+                        isSaveAsNew={isSaveAsNew}
+                        setModalStatus={(status) => {
+                            setModalStatus(status);
+                            if (!status) setIsSaveAsNew(false); // Reset flag when modal closes
+                        }}
                         setAlertInfo={setAlertInfo}
                         onSaveComplete={handleSaveComplete}
                     />
@@ -627,8 +793,14 @@ export default function Page() {
                 <div className={isComputedColumnModalOpen ? '' : 'hidden'}>
                     <ComputedColumnModal
                         existingFields={csvFields}
-                        setModalStatus={setComputedColumnModalOpen}
+                        setModalStatus={(status) => {
+                            setComputedColumnModalOpen(status);
+                            if (!status) {
+                                setEditingColumn(null); // Clear editing state when modal closes
+                            }
+                        }}
                         onAdd={handleAddComputedColumn}
+                        editingColumn={editingColumn}
                     />
                 </div>
             </div>

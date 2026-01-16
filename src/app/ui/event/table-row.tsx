@@ -1,7 +1,7 @@
 'use client';
 
 import clsx from 'clsx';
-import { useState, memo } from "react";
+import { useState, memo, useEffect } from "react";
 import { PicklistSchema2025, CSVRowData } from "@/app/lib/types";
 
 // Helper function: interpolate from muted red to soft green with comfortable gradient
@@ -38,6 +38,7 @@ const TableRow = memo(function TableRow({
     fields,
     isCSVMode = false,
     updatePicklistOrder,
+    updateTextValue,
     columnStats = {},
     computedColumns = []
 }: {
@@ -50,8 +51,9 @@ const TableRow = memo(function TableRow({
     fields?: string[],
     isCSVMode?: boolean,
     updatePicklistOrder?: (teamNumber: number, newOrder: number) => void,
+    updateTextValue?: (teamNumber: number, columnName: string, value: string) => void,
     columnStats?: { [key: string]: { min: number; max: number } },
-    computedColumns?: Array<{ name: string; formula: string; type: 'numeric' | 'boolean' }>
+    computedColumns?: Array<{ name: string; formula: string; type: 'numeric' | 'boolean' | 'text' }>
 }) {
     // Initialize isActive based on picklistOrder: 999 means inactive (checkbox checked)
     const [isActive, setActive] = useState(
@@ -60,6 +62,11 @@ const TableRow = memo(function TableRow({
             : currentlyActive
     );
     const [originalPicklistOrder, setOriginalPicklistOrder] = useState<number | null>(null);
+
+    // Local state for draft values to prevent focus loss during typing
+    // Use null to indicate "no draft", empty string means "draft is empty"
+    const [draftPicklistOrder, setDraftPicklistOrder] = useState<string | null>(null);
+    const [draftTextValues, setDraftTextValues] = useState<{ [key: string]: string }>({});
 
     const changeActiveness = (value: boolean) => {
         setActive(value);
@@ -99,18 +106,42 @@ const TableRow = memo(function TableRow({
             // Special handling for Picklist Order - make it editable
             if (fieldName === 'Picklist Order') {
                 const csvData = data as CSVRowData;
+                const actualValue = csvData.picklistOrder || 0;
+                const displayValue = draftPicklistOrder !== null ? draftPicklistOrder : String(actualValue);
+
                 return (
                     <div key={fieldName + data.teamNumber}
                          className="flex items-center justify-center min-w-[136px] w-[136px] h-full border-l border-gray-500/50 md:h-auto md:border-none sticky left-[60px] z-10"
                          style={{ minHeight: '56px', backgroundColor: isDragging ? 'rgba(37, 99, 235, 0.2)' : '#0f172a' }}>
                         <input
                             type="number"
-                            value={csvData.picklistOrder || 0}
+                            value={displayValue}
                             onChange={(e) => {
+                                // Update local draft state only
+                                setDraftPicklistOrder(e.target.value);
+                            }}
+                            onBlur={(e) => {
+                                // Commit on blur
                                 const newOrder = parseInt(e.target.value);
                                 if (!isNaN(newOrder) && updatePicklistOrder) {
                                     updatePicklistOrder(data.teamNumber, newOrder);
                                 }
+                                setDraftPicklistOrder(null);
+                            }}
+                            onKeyDown={(e) => {
+                                // Commit on Enter
+                                if (e.key === 'Enter') {
+                                    const newOrder = parseInt(e.currentTarget.value);
+                                    if (!isNaN(newOrder) && updatePicklistOrder) {
+                                        updatePicklistOrder(data.teamNumber, newOrder);
+                                    }
+                                    setDraftPicklistOrder(null);
+                                    e.currentTarget.blur();
+                                }
+                            }}
+                            onFocus={() => {
+                                // Initialize draft with current value when focusing
+                                setDraftPicklistOrder(String(actualValue));
                             }}
                             className={clsx(
                                 "w-16 h-8 text-center text-lg md:text-sm lg:text-base px-2 md:px-1 bg-gray-700/50 border border-gray-500/50 rounded focus:border-blue-500 focus:outline-none",
@@ -193,12 +224,79 @@ const TableRow = memo(function TableRow({
                 displayValue = '-';
             }
 
-            // Check if this is a boolean computed column
-            const isBooleanColumn = computedColumns.some(
-                col => col.name === fieldName && col.type === 'boolean'
-            );
+            // Check if this is a text or boolean computed column
+            const computedColumn = computedColumns.find(col => col.name === fieldName);
+            const isTextColumn = computedColumn?.type === 'text';
+            const isBooleanColumn = computedColumn?.type === 'boolean';
 
-            // Calculate heatmap color for numeric columns (exclude boolean columns)
+            // For text columns, render an editable input (wider width)
+            if (isTextColumn) {
+                const actualValue = typeof value === 'string' ? value : '';
+                const draftKey = fieldName;
+                const displayValue = draftKey in draftTextValues ? draftTextValues[draftKey] : actualValue;
+
+                return (
+                    <div
+                        key={fieldName + data.teamNumber}
+                        className="flex items-center justify-center p-0 min-w-[320px] w-[320px] h-full border-l border-gray-500/50"
+                        style={{ minHeight: '56px' }}
+                    >
+                        <input
+                            type="text"
+                            value={displayValue}
+                            onChange={(e) => {
+                                // Update local draft state only
+                                setDraftTextValues(prev => ({
+                                    ...prev,
+                                    [draftKey]: e.target.value
+                                }));
+                            }}
+                            onBlur={(e) => {
+                                // Commit on blur
+                                if (updateTextValue) {
+                                    updateTextValue(data.teamNumber, fieldName, e.target.value);
+                                }
+                                // Clear draft
+                                setDraftTextValues(prev => {
+                                    const newDraft = { ...prev };
+                                    delete newDraft[draftKey];
+                                    return newDraft;
+                                });
+                            }}
+                            onKeyDown={(e) => {
+                                // Commit on Enter
+                                if (e.key === 'Enter') {
+                                    if (updateTextValue) {
+                                        updateTextValue(data.teamNumber, fieldName, e.currentTarget.value);
+                                    }
+                                    // Clear draft
+                                    setDraftTextValues(prev => {
+                                        const newDraft = { ...prev };
+                                        delete newDraft[draftKey];
+                                        return newDraft;
+                                    });
+                                    e.currentTarget.blur();
+                                }
+                            }}
+                            onFocus={() => {
+                                // Initialize draft with current value when focusing
+                                setDraftTextValues(prev => ({
+                                    ...prev,
+                                    [draftKey]: actualValue
+                                }));
+                            }}
+                            className={clsx(
+                                "w-[310px] h-8 text-sm px-3 bg-gray-700/50 border border-gray-500/50 rounded focus:border-blue-500 focus:outline-none text-left",
+                                { "text-gray-500 bg-gray-800/50": !isActive }
+                            )}
+                            disabled={!isActive}
+                            placeholder="..."
+                        />
+                    </div>
+                );
+            }
+
+            // Calculate heatmap color for numeric columns (exclude boolean and text columns)
             let bgColor: string | undefined;
             const isHeatmapCell = typeof value === 'number' && columnStats[fieldName] && !isBooleanColumn;
 

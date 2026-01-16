@@ -25,7 +25,9 @@ export default function Table({
     onDataChange,
     onColumnSort,
     computedColumns = [],
-    onDeleteComputedColumn
+    onDeleteComputedColumn,
+    onEditComputedColumn,
+    onAddColumn
 }: {
     data: PicklistSchema2025[] | any[],
     fields: string[],
@@ -41,8 +43,10 @@ export default function Table({
     isCSVMode?: boolean,
     onDataChange?: (data: any[]) => void,
     onColumnSort?: (columnName: string) => void,
-    computedColumns?: Array<{ name: string; formula: string; type: 'numeric' | 'boolean' }>,
-    onDeleteComputedColumn?: (columnName: string) => void
+    computedColumns?: Array<{ name: string; formula: string; type: 'numeric' | 'boolean' | 'text' }>,
+    onDeleteComputedColumn?: (columnName: string) => void,
+    onEditComputedColumn?: (columnName: string) => void,
+    onAddColumn?: () => void
 }) {
     // Hacky solution to update the DragDropContext
     const [newKey, setNewKey] = useState(0);
@@ -105,10 +109,18 @@ export default function Table({
                             return sortDirection === 'asc' ? aVal - bVal : bVal - aVal;
                         }
 
-                        // Handle string sorting
+                        // Handle string sorting (text columns, etc.)
+                        // Empty values should sort last
+                        const aStr = String(aVal || '');
+                        const bStr = String(bVal || '');
+
+                        if (!aStr && !bStr) return 0;
+                        if (!aStr) return 1;  // Empty sorts last
+                        if (!bStr) return -1; // Empty sorts last
+
                         return sortDirection === 'asc'
-                            ? String(aVal).localeCompare(String(bVal))
-                            : String(bVal).localeCompare(String(aVal));
+                            ? aStr.localeCompare(bStr)
+                            : bStr.localeCompare(aStr);
                     });
                     setDraggedData(sorted);
                     // Clear manual order flag after sorting
@@ -133,6 +145,29 @@ export default function Table({
                     ? { ...team, picklistOrder: newOrder }
                     : team
             );
+
+            // Mark this as an internal update to prevent re-sorting
+            isInternalUpdateRef.current = true;
+
+            // Sync the updated data back to parent immediately
+            if (onDataChange) {
+                onDataChange(updatedData);
+            }
+
+            return updatedData;
+        });
+    };
+
+    // Handle text value updates and sync to parent
+    const updateTextValue = (teamNumber: number, columnName: string, value: string) => {
+        setDraggedData(prevData => {
+            const updatedData = prevData.map(team => {
+                if (team.teamNumber === teamNumber) {
+                    const key = columnName.toLowerCase().replace(/\s+/g, '');
+                    return { ...team, [key]: value };
+                }
+                return team;
+            });
 
             // Mark this as an internal update to prevent re-sorting
             isInternalUpdateRef.current = true;
@@ -272,11 +307,11 @@ export default function Table({
                 return;
             }
 
-            // Skip boolean computed columns
-            const isBooleanColumn = computedColumns.some(
-                col => col.name === fieldName && col.type === 'boolean'
+            // Skip boolean and text computed columns
+            const isNonNumericColumn = computedColumns.some(
+                col => col.name === fieldName && (col.type === 'boolean' || col.type === 'text')
             );
-            if (isBooleanColumn) {
+            if (isNonNumericColumn) {
                 return;
             }
 
@@ -337,10 +372,26 @@ export default function Table({
                         const isRank = name.toLowerCase() === 'rank';
                         const hasRankColumn = fields.some(f => f.toLowerCase() === 'rank');
                         const isLastFrozenColumn = isRank || (name === 'Team' && !hasRankColumn);
+                        const computedColumn = computedColumns.find(col => col.name === name);
+                        const isComputedColumn = !!computedColumn;
+                        const isTextColumn = computedColumn?.type === 'text';
+
+                        // Determine column width
+                        let columnWidth = 'min-w-[160px] w-[160px]';
+                        if (name === 'Picklist Order') {
+                            columnWidth = 'min-w-[136px] w-[136px]';
+                        } else if (name === 'Team') {
+                            columnWidth = 'min-w-[140px] w-[140px]';
+                        } else if (isRank) {
+                            columnWidth = 'min-w-[140px] w-[140px]';
+                        } else if (isTextColumn) {
+                            columnWidth = 'min-w-[320px] w-[320px]'; // 2× width for text columns
+                        }
+
                         return (
                         <div key={name}
                              className={clsx(
-                                isCSVMode ? (name === 'Picklist Order' ? 'min-w-[136px] w-[136px] h-full flex items-center justify-center' : name === 'Team' ? 'min-w-[140px] w-[140px] h-full flex items-center justify-center' : isRank ? 'min-w-[140px] w-[140px] h-full flex items-center justify-center' : 'min-w-[160px] w-[160px] h-full flex items-center justify-center') : `${name.includes('[Branch]') ? 'w-[40vw]' : 'w-[35vw]'} md:w-1/6 ml-4 md:ml-0`,
+                                isCSVMode ? `${columnWidth} h-full flex items-center justify-center` : `${name.includes('[Branch]') ? 'w-[40vw]' : 'w-[35vw]'} md:w-1/6 ml-4 md:ml-0`,
                                 {
                                     'sticky z-40': isCSVMode && (name === 'Picklist Order' || name === 'Team' || isRank),
                                     'left-[60px]': isCSVMode && name === 'Picklist Order',
@@ -349,7 +400,7 @@ export default function Table({
                                     'shadow-[2px_0_4px_rgba(0,0,0,0.3)]': isCSVMode && isLastFrozenColumn
                                 }
                             )}
-                             style={isCSVMode && name === 'Picklist Order' ? { backgroundColor: '#0f172a', pointerEvents: 'auto' } : isCSVMode && name === 'Team' ? { backgroundColor: '#0f172a', pointerEvents: 'auto' } : isCSVMode && isRank ? { backgroundColor: '#0f172a', pointerEvents: 'auto' } : { pointerEvents: 'auto' }}>
+                             style={isCSVMode && name === 'Picklist Order' ? { backgroundColor: '#0f172a', pointerEvents: 'auto' } : isCSVMode && name === 'Team' ? { backgroundColor: '#0f172a', pointerEvents: 'auto' } : isCSVMode && isRank ? { backgroundColor: '#0f172a', pointerEvents: 'auto' } : isComputedColumn ? { backgroundColor: 'rgba(34, 197, 94, 0.12)', pointerEvents: 'auto' } : { pointerEvents: 'auto' }}>
                             {
                                 name.includes("[Branch]") ? (
                                     <div className="flex flex-row w-3/5 md:w-full items-center gap-2">
@@ -369,35 +420,69 @@ export default function Table({
                                     </div>
                                 ) : (
                                     <div className="group/header flex items-center justify-center gap-1 w-full h-full">
-                                        <button
-                                            onClick={() => onColumnSort && onColumnSort(name)}
-                                            className="flex items-center justify-center gap-1 font-bold text-[12px] whitespace-nowrap lg:text-[13px] xl:text-sm hover:text-blue-400 transition-colors cursor-pointer"
-                                            style={{ pointerEvents: 'auto' }}
-                                            disabled={!onColumnSort}
-                                        >
-                                            <span>{name}</span>
-                                            {sortOrder === name && (
-                                                <span className="text-[10px]">
-                                                    {sortDirection === 'asc' ? '▲' : '▼'}
-                                                </span>
-                                            )}
-                                        </button>
-                                        {computedColumns.some(col => col.name === name) && onDeleteComputedColumn && (
-                                            <button
-                                                onClick={(e) => {
-                                                    e.stopPropagation();
-                                                    if (confirm(`Are you sure you want to delete the computed column "${name}"?`)) {
-                                                        onDeleteComputedColumn(name);
-                                                    }
-                                                }}
-                                                className="ml-1 p-1 hover:bg-red-500/20 rounded transition-all opacity-0 group-hover/header:opacity-100"
-                                                title="Delete computed column"
-                                                style={{ pointerEvents: 'auto' }}
-                                            >
-                                                <svg className="w-3 h-3 text-gray-400 hover:text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                                                </svg>
-                                            </button>
+                                        {(() => {
+                                            const headerComputedColumn = computedColumns.find(col => col.name === name);
+                                            const isComputed = !!headerComputedColumn;
+                                            return (
+                                                <button
+                                                    onClick={() => onColumnSort && onColumnSort(name)}
+                                                    className={clsx(
+                                                        "flex items-center justify-center gap-1 font-bold whitespace-nowrap hover:text-blue-400 transition-colors cursor-pointer relative",
+                                                        isComputed ? "text-[14px] lg:text-[15px] xl:text-base" : "text-[12px] lg:text-[13px] xl:text-sm"
+                                                    )}
+                                                    style={{ pointerEvents: 'auto', fontWeight: isComputed ? '700' : '600' }}
+                                                    disabled={!onColumnSort}
+                                                    title={isComputed ? (headerComputedColumn.type === 'text' ? `Text column` : `${headerComputedColumn.type === 'boolean' ? 'Condition' : 'Formula'}: ${headerComputedColumn.formula}`) : undefined}
+                                                >
+                                                    {isComputed && (
+                                                        <span className="text-[12px] mr-0.5 text-green-400">ƒ</span>
+                                                    )}
+                                                    <span>{name}</span>
+                                                    {sortOrder === name && (
+                                                        <span className="text-[10px]">
+                                                            {sortDirection === 'asc' ? '▲' : '▼'}
+                                                        </span>
+                                                    )}
+                                                </button>
+                                            );
+                                        })()}
+                                        {computedColumns.some(col => col.name === name) && (
+                                            <>
+                                                {/* Edit button - only for numeric and boolean columns */}
+                                                {computedColumn?.type !== 'text' && onEditComputedColumn && (
+                                                    <button
+                                                        onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            onEditComputedColumn(name);
+                                                        }}
+                                                        className="ml-1 p-1 hover:bg-blue-500/20 rounded transition-all opacity-0 group-hover/header:opacity-100"
+                                                        title="Edit computed column"
+                                                        style={{ pointerEvents: 'auto' }}
+                                                    >
+                                                        <svg className="w-3 h-3 text-gray-400 hover:text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                                                        </svg>
+                                                    </button>
+                                                )}
+                                                {/* Delete button */}
+                                                {onDeleteComputedColumn && (
+                                                    <button
+                                                        onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            if (confirm(`Are you sure you want to delete the computed column "${name}"?`)) {
+                                                                onDeleteComputedColumn(name);
+                                                            }
+                                                        }}
+                                                        className="ml-1 p-1 hover:bg-red-500/20 rounded transition-all opacity-0 group-hover/header:opacity-100"
+                                                        title="Delete computed column"
+                                                        style={{ pointerEvents: 'auto' }}
+                                                    >
+                                                        <svg className="w-3 h-3 text-gray-400 hover:text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                                                        </svg>
+                                                    </button>
+                                                )}
+                                            </>
                                         )}
                                     </div>
                                 )
@@ -405,6 +490,22 @@ export default function Table({
                         </div>
                         );
                     })}
+                    {isCSVMode && onAddColumn && (
+                        <div
+                            className="min-w-[160px] w-[160px] h-full flex items-center justify-center"
+                        >
+                            <button
+                                onClick={onAddColumn}
+                                className="flex items-center justify-center w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 transition-all hover:scale-110 group"
+                                title="Add computed column"
+                                style={{ pointerEvents: 'auto' }}
+                            >
+                                <svg className="w-5 h-5 text-gray-400 group-hover:text-green-400 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+                                </svg>
+                            </button>
+                        </div>
+                    )}
                 </div>
             </div>
             <DragDropContext onDragEnd={handleOnDragEnd} key={newKey}>
@@ -438,6 +539,7 @@ export default function Table({
                                                 fields={fields}
                                                 isCSVMode={isCSVMode}
                                                 updatePicklistOrder={updatePicklistOrder}
+                                                updateTextValue={updateTextValue}
                                                 columnStats={columnStats}
                                                 computedColumns={computedColumns}
                                             />
