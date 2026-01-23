@@ -38,3 +38,13 @@ body {
   }
 }
 
+/* Hide Microsoft Clarity badge/logo */
+#clarity-badge,
+[id^="clarity"],
+iframe[src*="clarity.ms"] {
+  display: none !important;
+  visibility: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+

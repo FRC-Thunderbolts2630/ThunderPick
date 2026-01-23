@@ -6,8 +6,8 @@ import "./globals.css";
 
 
 export const metadata: Metadata = {
-  title: 'ThunderPick',
-  description: 'A simple tool to help you with FRC alliance selection using data from Statbotics.',
+  title: 'ThunderPick - FRC Alliance Selection',
+  description: 'Upload CSV data, create computed columns, and build your perfect FRC alliance picklist',
   metadataBase: new URL('https://quick-pick-psi.vercel.app/'),
 };
 
