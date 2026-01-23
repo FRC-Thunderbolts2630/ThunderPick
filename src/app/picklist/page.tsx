@@ -283,7 +283,7 @@ function PicklistPage() {
     // Apply blacklist rules based on boolean computed columns marked as blacklist
     const applyBlacklistRules = (data: CSVRowData[], columns: ComputedColumn[]): CSVRowData[] => {
         // Get all blacklist columns (boolean type with isBlacklist flag)
-        const blacklistColumns = columns.filter(col => col.type === 'boolean' && col.isBlacklist);
+        const blacklistColumns = columns.filter(col => col.type === 'boolean' && col.isBlacklist === true);
 
         if (blacklistColumns.length === 0) {
             return data; // No blacklist rules to apply
