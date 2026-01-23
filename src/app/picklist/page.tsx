@@ -762,13 +762,13 @@ function PicklistPage() {
 
             {/* Back to Home - Positioned at bottom left */}
             <div className="fixed bottom-6 left-6 z-[100]">
-                <Link
-                    href="/"
-                    className="inline-flex items-center justify-center p-3 rounded-lg bg-slate-800/90 border border-green-600/30 text-gray-300 hover:text-white hover:border-green-500/50 hover:bg-slate-700/90 transition-all shadow-lg backdrop-blur-sm"
+                <button
+                    onClick={() => router.push('/')}
+                    className="inline-flex items-center justify-center p-3 rounded-lg bg-slate-800/90 border border-green-600/30 text-gray-300 hover:text-white hover:border-green-500/50 hover:bg-slate-700/90 transition-all shadow-lg backdrop-blur-sm cursor-pointer"
                     title="Back to Home"
                 >
                     <ArrowLeftIcon className="w-5 h-5" />
-                </Link>
+                </button>
             </div>
 
             <SavedPicklistsSidebar
