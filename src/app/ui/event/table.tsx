@@ -8,6 +8,7 @@ import * as React from "react";
 import { bestAlgaeBot, bestOverallPick, bestCoralBot } from "@/app/lib/utils";
 import { DragDropContext, Droppable, Draggable, DropResult } from '@hello-pangea/dnd';
 import clsx from 'clsx';
+import { ComputedColumn } from "@/app/ui/event/computed-column-modal";
 
 export default function Table({
     data,
@@ -43,7 +44,7 @@ export default function Table({
     isCSVMode?: boolean,
     onDataChange?: (data: any[]) => void,
     onColumnSort?: (columnName: string) => void,
-    computedColumns?: Array<{ name: string; formula: string; type: 'numeric' | 'boolean' | 'text' }>,
+    computedColumns?: ComputedColumn[],
     onDeleteComputedColumn?: (columnName: string) => void,
     onEditComputedColumn?: (columnName: string) => void,
     onAddColumn?: () => void
@@ -58,6 +59,23 @@ export default function Table({
     const isInternalUpdateRef = React.useRef(false);
     const prevSortOrderRef = React.useRef(sortOrder);
     const prevSortDirectionRef = React.useRef(sortDirection);
+
+    // Detect duplicate picklist orders
+    const duplicatePicklistOrders = React.useMemo(() => {
+        const orderCounts = new Map<number, number>();
+        draggedData.forEach(row => {
+            if ('picklistOrder' in row && row.picklistOrder !== 999) { // Exclude blacklisted teams
+                const order = row.picklistOrder;
+                orderCounts.set(order, (orderCounts.get(order) || 0) + 1);
+            }
+        });
+        // Return set of orders that appear more than once
+        return new Set(
+            Array.from(orderCounts.entries())
+                .filter(([_, count]) => count > 1)
+                .map(([order, _]) => order)
+        );
+    }, [draggedData]);
 
     useEffect(() => {
         // Skip re-sorting if this is an internal update (picklistOrder edit or checkbox change)
@@ -89,9 +107,15 @@ export default function Table({
                     });
                     setDraggedData(updatedData);
                 } else {
-                    // Sort CSV data dynamically
+                    // Sort CSV data dynamically with blacklist separation
                     const sortKey = sortOrder.toLowerCase().replace(/\s+/g, '');
-                    const sorted = [...data].sort((a, b) => {
+
+                    // Split data into blacklisted and non-blacklisted teams
+                    const nonBlacklisted = data.filter(row => row.picklistOrder !== 999);
+                    const blacklisted = data.filter(row => row.picklistOrder === 999);
+
+                    // Sort only non-blacklisted teams
+                    const sortedNonBlacklisted = [...nonBlacklisted].sort((a, b) => {
                         // Find matching key case-insensitively
                         const matchingKeyA = Object.keys(a).find(
                             key => key.toLowerCase() === sortKey
@@ -122,6 +146,14 @@ export default function Table({
                             ? aStr.localeCompare(bStr)
                             : bStr.localeCompare(aStr);
                     });
+
+                    // Keep blacklisted teams in stable order (sorted by picklistOrder if they differ from 999)
+                    // Since they're all 999, maintain their current relative order
+                    const sortedBlacklisted = [...blacklisted];
+
+                    // Concatenate: sorted non-blacklisted teams + blacklisted teams at the bottom
+                    const sorted = [...sortedNonBlacklisted, ...sortedBlacklisted];
+
                     setDraggedData(sorted);
                     // Clear manual order flag after sorting
                     setHasManualOrder(false);
@@ -134,8 +166,8 @@ export default function Table({
             setDraggedData(data);
         }
 
-        setNewKey(newKey + 1);
-    }, [sortOrder, sortDirection, data, isStatic, isCSVMode, branch]);
+        setNewKey(prev => prev + 1);
+    }, [sortOrder, sortDirection, data, isStatic, isCSVMode, branch, draggedData.length, hasManualOrder]);
 
     // Handle picklist order updates and sync to parent
     const updatePicklistOrder = (teamNumber: number, newOrder: number) => {
@@ -233,7 +265,7 @@ export default function Table({
             setBestCoralBot(bestCoralBot(draggedData as PicklistSchema2025[], activeTeams));
             setBestAlgaeBot(bestAlgaeBot(draggedData as PicklistSchema2025[], activeTeams));
         }
-    }, [newKey, draggedData, activeTeams, isCSVMode]);
+    }, [newKey, draggedData, activeTeams, isCSVMode, setBestPick, setBestCoralBot, setBestAlgaeBot]);
 
     // Save teams to picklist 
     useEffect(() => {
@@ -261,8 +293,8 @@ export default function Table({
             saveData()
                 .catch(e => console.error(e));
         }
-            
-    }, [timesSaved]);
+
+    }, [timesSaved, draggedData, picklistName, setAlertInfo]);
 
     const addTeam = (team: number) => {
         setActiveTeams(prev => [...prev, team]);
@@ -347,7 +379,7 @@ export default function Table({
         if (draggedData.length > 0 && onDataChange) {
             onDataChange(draggedData);
         }
-    }, [sortOrder, sortDirection]);
+    }, [sortOrder, sortDirection, draggedData, onDataChange]);
 
     return (
         <div className={`overflow-x-scroll ${isCSVMode ? 'overflow-y-auto h-full' : 'md:overflow-x-clip min-h-1/2 md:min-h-3/5'} overscroll-none`}>
@@ -432,10 +464,15 @@ export default function Table({
                                                     )}
                                                     style={{ pointerEvents: 'auto', fontWeight: isComputed ? '700' : '600' }}
                                                     disabled={!onColumnSort}
-                                                    title={isComputed ? (headerComputedColumn.type === 'text' ? `Text column` : `${headerComputedColumn.type === 'boolean' ? 'Condition' : 'Formula'}: ${headerComputedColumn.formula}`) : undefined}
+                                                    title={isComputed ? (headerComputedColumn.type === 'text' ? `Text column` : `${headerComputedColumn.type === 'boolean' ? 'Condition' : 'Formula'}: ${headerComputedColumn.formula}${headerComputedColumn.isBlacklist ? '\n\nBlacklist rule: teams matching this condition are automatically excluded.' : ''}`) : undefined}
                                                 >
                                                     {isComputed && (
-                                                        <span className="text-[12px] mr-0.5 text-green-400">ƒ</span>
+                                                        <>
+                                                            <span className="text-[12px] mr-0.5 text-green-400">ƒ</span>
+                                                            {headerComputedColumn.isBlacklist && (
+                                                                <span className="text-[14px] mr-0.5" title="Blacklist rule: teams matching this condition are automatically excluded.">🚫</span>
+                                                            )}
+                                                        </>
                                                     )}
                                                     <span>{name}</span>
                                                     {sortOrder === name && (
@@ -542,6 +579,7 @@ export default function Table({
                                                 updateTextValue={updateTextValue}
                                                 columnStats={columnStats}
                                                 computedColumns={computedColumns}
+                                                hasDuplicatePicklistOrder={'picklistOrder' in datum && duplicatePicklistOrders.has(datum.picklistOrder)}
                                             />
                                         </div>
                                     )}
