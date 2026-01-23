@@ -60,7 +60,7 @@ function EventPage({ picklist_id } : { picklist_id?: string }) {
                     .catch(console.error);
             }
         },
-        [teams, picklist_id]  // Unnecessary, but needed to satisfy linter
+        [picklist_id, searchParams]
     );
 
     const [bestPick, setBestPick] = useState(emptySchema);
