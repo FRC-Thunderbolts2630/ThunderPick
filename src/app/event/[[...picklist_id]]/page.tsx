@@ -104,7 +104,7 @@ function EventPage({ picklist_id } : { picklist_id?: string }) {
                     <SummarizerSkeleton />
                 </div>
                 <div className="w-[95vw] md:w-5/6 h-[42%] md:h-1/2 mt-5 md:mt-12 ml-[5vw] md:ml-0">
-                    <TableSkeleton fields={["Total EPA", "Total Coral in Auto", "Total Coral on Selected Branch", "Total Algae in Net", "Endgame Points"]} rows={Math.min(teams.length > 0 ? teams.length : 9, 9)}/>
+                    <TableSkeleton fields={["Total EPA", "Total Coral in Auto", "Total Coral on Selected Branch", "Total Algae in Net", "Endgame Points"]} rows={9}/>
                 </div>
             </div>
         )
