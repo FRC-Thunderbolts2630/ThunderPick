@@ -9,6 +9,7 @@ export interface ComputedColumn {
     name: string;
     formula: string;
     type: 'numeric' | 'boolean' | 'text';
+    isBlacklist?: boolean; // For boolean columns: auto-blacklist teams matching the condition
 }
 
 export default function ComputedColumnModal({
@@ -26,6 +27,7 @@ export default function ComputedColumnModal({
     const [columnName, setColumnName] = useState(editingColumn?.name || "");
     const [formula, setFormula] = useState(editingColumn?.formula || "");
     const [columnType, setColumnType] = useState<'numeric' | 'boolean' | 'text'>(editingColumn?.type || 'numeric');
+    const [isBlacklist, setIsBlacklist] = useState(editingColumn?.isBlacklist || false);
     const [error, setError] = useState("");
 
     // Update form state when editingColumn changes (switching between add/edit mode)
@@ -35,11 +37,13 @@ export default function ComputedColumnModal({
             setColumnName(editingColumn.name);
             setFormula(editingColumn.formula);
             setColumnType(editingColumn.type);
+            setIsBlacklist(editingColumn.isBlacklist || false);
         } else {
             // Add mode - reset to empty
             setColumnName("");
             setFormula("");
             setColumnType('numeric');
+            setIsBlacklist(false);
         }
         setError(""); // Clear any errors when switching modes
     }, [editingColumn]);
@@ -48,6 +52,7 @@ export default function ComputedColumnModal({
         setColumnName("");
         setFormula("");
         setColumnType('numeric');
+        setIsBlacklist(false);
         setError("");
     };
 
@@ -86,7 +91,8 @@ export default function ComputedColumnModal({
             onAdd({
                 name: trimmedName,
                 formula: '', // Empty formula for text columns
-                type: columnType
+                type: columnType,
+                isBlacklist: false // Text columns cannot be blacklist
             });
 
             // Reset form and close
@@ -112,7 +118,8 @@ export default function ComputedColumnModal({
         onAdd({
             name: trimmedName,
             formula: formula.trim(),
-            type: columnType
+            type: columnType,
+            isBlacklist: columnType === 'boolean' ? isBlacklist : false // Only boolean columns can be blacklist
         });
 
         // Reset form and close
@@ -254,6 +261,28 @@ export default function ComputedColumnModal({
                             <p className="text-xs text-gray-500 mt-1">Column type cannot be changed when editing</p>
                         )}
                     </div>
+
+                    {/* Blacklist checkbox - Only for Boolean type */}
+                    {columnType === 'boolean' && (
+                        <div className="bg-amber-500/10 border border-amber-500/30 rounded-md p-3">
+                            <label className="flex items-start gap-3 cursor-pointer group">
+                                <input
+                                    type="checkbox"
+                                    checked={isBlacklist}
+                                    onChange={(e) => setIsBlacklist(e.target.checked)}
+                                    className="w-4 h-4 mt-0.5 text-red-600 bg-gray-700 border-gray-600 rounded focus:ring-red-500 focus:ring-2 cursor-pointer"
+                                />
+                                <div className="flex-1">
+                                    <span className="text-sm font-medium text-amber-200 group-hover:text-amber-100">
+                                        Blacklist teams that match this condition
+                                    </span>
+                                    <p className="text-xs text-gray-400 mt-1">
+                                        Automatically blacklist teams that satisfy this condition (checkbox checked, Picklist Order = 999).
+                                    </p>
+                                </div>
+                            </label>
+                        </div>
+                    )}
 
                     {/* Formula Input - Hidden for Text type */}
                     {columnType !== 'text' && (
