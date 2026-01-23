@@ -40,7 +40,8 @@ const TableRow = memo(function TableRow({
     updatePicklistOrder,
     updateTextValue,
     columnStats = {},
-    computedColumns = []
+    computedColumns = [],
+    hasDuplicatePicklistOrder = false
 }: {
     data: PicklistSchema2025 | CSVRowData,
     selectedBranch: string,
@@ -53,7 +54,8 @@ const TableRow = memo(function TableRow({
     updatePicklistOrder?: (teamNumber: number, newOrder: number) => void,
     updateTextValue?: (teamNumber: number, columnName: string, value: string) => void,
     columnStats?: { [key: string]: { min: number; max: number } },
-    computedColumns?: Array<{ name: string; formula: string; type: 'numeric' | 'boolean' | 'text' }>
+    computedColumns?: Array<{ name: string; formula: string; type: 'numeric' | 'boolean' | 'text' }>,
+    hasDuplicatePicklistOrder?: boolean
 }) {
     // Initialize isActive based on picklistOrder: 999 means inactive (checkbox checked)
     const [isActive, setActive] = useState(
@@ -112,43 +114,126 @@ const TableRow = memo(function TableRow({
                 return (
                     <div key={fieldName + data.teamNumber}
                          className="flex items-center justify-center min-w-[136px] w-[136px] h-full border-l border-gray-500/50 md:h-auto md:border-none sticky left-[60px] z-10"
-                         style={{ minHeight: '56px', backgroundColor: isDragging ? 'rgba(37, 99, 235, 0.2)' : '#0f172a' }}>
-                        <input
-                            type="number"
-                            value={displayValue}
-                            onChange={(e) => {
-                                // Update local draft state only
-                                setDraftPicklistOrder(e.target.value);
-                            }}
-                            onBlur={(e) => {
-                                // Commit on blur
-                                const newOrder = parseInt(e.target.value);
-                                if (!isNaN(newOrder) && updatePicklistOrder) {
-                                    updatePicklistOrder(data.teamNumber, newOrder);
-                                }
-                                setDraftPicklistOrder(null);
-                            }}
-                            onKeyDown={(e) => {
-                                // Commit on Enter
-                                if (e.key === 'Enter') {
-                                    const newOrder = parseInt(e.currentTarget.value);
+                         style={{
+                             minHeight: '56px',
+                             backgroundColor: isDragging ? 'rgba(37, 99, 235, 0.2)' : (!isActive ? 'rgba(15, 23, 42, 0.6)' : '#0f172a')
+                         }}>
+                        <div className="relative flex items-center">
+                            {/* Duplicate Warning Icon */}
+                            {hasDuplicatePicklistOrder && isActive && actualValue !== 999 && (
+                                <div className="absolute -left-6 top-1/2 -translate-y-1/2" title="Duplicate picklist order! Multiple teams have the same position.">
+                                    <svg className="w-5 h-5 text-yellow-400" fill="currentColor" viewBox="0 0 20 20">
+                                        <path fillRule="evenodd" d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z" clipRule="evenodd" />
+                                    </svg>
+                                </div>
+                            )}
+                            <input
+                                type="number"
+                                value={displayValue}
+                                onChange={(e) => {
+                                    // Update local draft state only
+                                    setDraftPicklistOrder(e.target.value);
+                                }}
+                                onBlur={(e) => {
+                                    // Commit on blur
+                                    const newOrder = parseInt(e.target.value);
                                     if (!isNaN(newOrder) && updatePicklistOrder) {
                                         updatePicklistOrder(data.teamNumber, newOrder);
                                     }
                                     setDraftPicklistOrder(null);
-                                    e.currentTarget.blur();
-                                }
-                            }}
-                            onFocus={() => {
-                                // Initialize draft with current value when focusing
-                                setDraftPicklistOrder(String(actualValue));
-                            }}
-                            className={clsx(
-                                "w-16 h-8 text-center text-lg md:text-sm lg:text-base px-2 md:px-1 bg-gray-700/50 border border-gray-500/50 rounded focus:border-blue-500 focus:outline-none",
-                                { "text-gray-500 bg-gray-800/50" : !isActive }
-                            )}
-                            disabled={!isActive}
-                        />
+                                }}
+                                onKeyDown={(e) => {
+                                    // Handle arrow keys with reversed behavior for ranking intuition
+                                    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+                                        e.preventDefault(); // Prevent default number input behavior
+
+                                        const currentValue = parseInt(e.currentTarget.value);
+                                        if (isNaN(currentValue)) return;
+
+                                        // Reversed logic: ArrowUp decreases (move up in rank), ArrowDown increases (move down in rank)
+                                        const newOrder = e.key === 'ArrowUp'
+                                            ? Math.max(1, currentValue - 1)  // Don't go below 1
+                                            : currentValue + 1;
+
+                                        // Update both draft state and commit immediately for responsive feel
+                                        setDraftPicklistOrder(String(newOrder));
+                                        if (updatePicklistOrder) {
+                                            updatePicklistOrder(data.teamNumber, newOrder);
+                                        }
+                                        return;
+                                    }
+
+                                    // Commit on Enter
+                                    if (e.key === 'Enter') {
+                                        const newOrder = parseInt(e.currentTarget.value);
+                                        if (!isNaN(newOrder) && updatePicklistOrder) {
+                                            updatePicklistOrder(data.teamNumber, newOrder);
+                                        }
+                                        setDraftPicklistOrder(null);
+                                        e.currentTarget.blur();
+                                    }
+                                }}
+                                onFocus={() => {
+                                    // Initialize draft with current value when focusing
+                                    setDraftPicklistOrder(String(actualValue));
+                                }}
+                                className={clsx(
+                                    "w-12 h-8 text-center text-lg md:text-sm lg:text-base px-2 md:px-1 bg-gray-700/50 border border-gray-500/50 rounded-l focus:border-blue-500 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none",
+                                    {
+                                        "text-gray-500 bg-gray-800/50" : !isActive,
+                                        "border-yellow-500/50": hasDuplicatePicklistOrder && isActive && actualValue !== 999
+                                    }
+                                )}
+                                disabled={!isActive}
+                            />
+                            {/* Custom arrow buttons with inverted logic */}
+                            <div className="flex flex-col border-y border-r border-gray-500/50 rounded-r overflow-hidden">
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        const currentValue = parseInt(displayValue);
+                                        if (!isNaN(currentValue) && updatePicklistOrder) {
+                                            // Up arrow DECREASES value (better rank)
+                                            const newOrder = Math.max(1, currentValue - 1);
+                                            setDraftPicklistOrder(String(newOrder));
+                                            updatePicklistOrder(data.teamNumber, newOrder);
+                                        }
+                                    }}
+                                    disabled={!isActive}
+                                    className={clsx(
+                                        "w-4 h-4 flex items-center justify-center bg-gray-700/50 hover:bg-gray-600/50 active:bg-gray-500/50 transition-colors",
+                                        { "opacity-50 cursor-not-allowed" : !isActive }
+                                    )}
+                                    aria-label="Decrease picklist order"
+                                >
+                                    <svg className="w-3 h-3 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 15l7-7 7 7" />
+                                    </svg>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        const currentValue = parseInt(displayValue);
+                                        if (!isNaN(currentValue) && updatePicklistOrder) {
+                                            // Down arrow INCREASES value (worse rank)
+                                            const newOrder = currentValue + 1;
+                                            setDraftPicklistOrder(String(newOrder));
+                                            updatePicklistOrder(data.teamNumber, newOrder);
+                                        }
+                                    }}
+                                    disabled={!isActive}
+                                    className={clsx(
+                                        "w-4 h-4 flex items-center justify-center bg-gray-700/50 hover:bg-gray-600/50 active:bg-gray-500/50 transition-colors border-t border-gray-500/50",
+                                        { "opacity-50 cursor-not-allowed" : !isActive }
+                                    )}
+                                    aria-label="Increase picklist order"
+                                >
+                                    <svg className="w-3 h-3 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M19 9l-7 7-7-7" />
+                                    </svg>
+                                </button>
+                            </div>
+                        </div>
                     </div>
                 );
             }
@@ -162,7 +247,10 @@ const TableRow = memo(function TableRow({
                 return (
                     <div key={fieldName + data.teamNumber}
                          className={teamClassName}
-                         style={{ minHeight: '56px', backgroundColor: isDragging ? 'rgba(37, 99, 235, 0.2)' : '#0f172a' }}>
+                         style={{
+                             minHeight: '56px',
+                             backgroundColor: isDragging ? 'rgba(37, 99, 235, 0.2)' : (!isActive ? 'rgba(15, 23, 42, 0.6)' : '#0f172a')
+                         }}>
                         <p className={clsx("text-lg md:text-sm lg:text-base", { "text-gray-500" : !isActive })} suppressHydrationWarning>{data.teamNumber}</p>
                     </div>
                 );
@@ -195,7 +283,10 @@ const TableRow = memo(function TableRow({
                 return (
                     <div key={fieldName + data.teamNumber}
                          className="flex items-center justify-center min-w-[140px] w-[140px] h-full border-l border-gray-500/50 md:h-auto md:border-none sticky left-[336px] z-10 shadow-[2px_0_4px_rgba(0,0,0,0.3)]"
-                         style={{ minHeight: '56px', backgroundColor: isDragging ? 'rgba(37, 99, 235, 0.2)' : '#0f172a' }}>
+                         style={{
+                             minHeight: '56px',
+                             backgroundColor: isDragging ? 'rgba(37, 99, 235, 0.2)' : (!isActive ? 'rgba(15, 23, 42, 0.6)' : '#0f172a')
+                         }}>
                         <p className={clsx("text-lg md:text-sm lg:text-base", { "text-gray-500" : !isActive })} suppressHydrationWarning>{displayValue as string}</p>
                     </div>
                 );
@@ -321,10 +412,12 @@ const TableRow = memo(function TableRow({
                     <p
                         className={clsx(
                             isHeatmapCell
-                                ? "text-base font-bold text-white font-mono"
+                                ? "text-base font-bold font-mono"
                                 : "text-lg md:text-sm lg:text-base",
                             {
-                                "text-gray-500": !isActive && !isHeatmapCell
+                                "text-gray-500": !isActive && !isHeatmapCell,
+                                "text-white": isHeatmapCell && isActive,
+                                "text-gray-400": isHeatmapCell && !isActive
                             }
                         )}
                         suppressHydrationWarning
@@ -362,12 +455,28 @@ const TableRow = memo(function TableRow({
     };
 
     return (
-        <div key={data["teamNumber"]} className={`flex flex-row items-center justify-start ${isCSVMode ? '' : 'gap-3'} mx-auto ${isCSVMode ? 'w-max bg-slate-900' : 'w-[240vw] overflow-visible md:w-full'} h-14 border-b border-gray-500/50 mr-2 md:mr-0 overscroll-none ${isDragging ? 'bg-blue-600/20 border-[1.5px] border-b-[1.5px] border-blue-600 rounded-md' : ''}`}>
+        <div key={data["teamNumber"]} className={clsx(
+            'flex flex-row items-center justify-start mx-auto h-14 border-b border-gray-500/50 mr-2 md:mr-0 overscroll-none relative',
+            isCSVMode ? '' : 'gap-3',
+            isCSVMode ? 'w-max bg-slate-900' : 'w-[240vw] overflow-visible md:w-full',
+            {
+                'bg-blue-600/20 border-[1.5px] border-b-[1.5px] border-blue-600 rounded-md': isDragging,
+                'bg-slate-900/40 opacity-60': !isActive && !isDragging
+            }
+        )}>
+            {/* Blacklist overlay - subtle red tint */}
+            {!isActive && !isDragging && (
+                <div className="absolute inset-0 bg-red-900/10 pointer-events-none z-0"></div>
+            )}
             <div className={clsx('relative flex items-center justify-center', {
                 'sticky left-0 z-20 h-full': isCSVMode,
                 'w-4 h-4': !isCSVMode
             })}
-                 style={isCSVMode ? { width: '60px', minHeight: '56px', backgroundColor: isDragging ? 'rgba(37, 99, 235, 0.2)' : '#0f172a' } : undefined}>
+                 style={isCSVMode ? {
+                     width: '60px',
+                     minHeight: '56px',
+                     backgroundColor: isDragging ? 'rgba(37, 99, 235, 0.2)' : (!isActive ? 'rgba(15, 23, 42, 0.6)' : '#0f172a')
+                 } : undefined}>
                 <input
                     type="checkbox"
                     checked={!isActive}
