@@ -167,7 +167,8 @@ export default function Table({
         }
 
         setNewKey(prev => prev + 1);
-    }, [sortOrder, sortDirection, data, isStatic, isCSVMode, branch, draggedData.length, hasManualOrder]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [sortOrder, sortDirection, data, isStatic, isCSVMode, branch, hasManualOrder]);
 
     // Handle picklist order updates and sync to parent
     const updatePicklistOrder = (teamNumber: number, newOrder: number) => {

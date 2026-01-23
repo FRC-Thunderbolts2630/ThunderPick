@@ -25,12 +25,10 @@ function EventPage({ picklist_id } : { picklist_id?: string }) {
     // Hacky way to get child component to save the current order of the picklist
     const [timesSaved, setTimesSaved] = useState(0);
 
-    let teams: number[] = [];
-    
     useEffect(
         () => {
             if (!picklist_id) {
-                teams = searchParams!!
+                const teams = searchParams!!
                     .get("teams")!!
                     .split("_")
                     .map((value) => parseInt(value));
