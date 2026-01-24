@@ -190,6 +190,8 @@ function PicklistPage() {
             return '';
         }
 
+        console.log('[EVAL START] Formula:', formula, 'Type:', columnType, 'Row keys:', Object.keys(row), 'Fields:', fields);
+
         try {
             // Replace column names with actual values
             let expression = formula;
