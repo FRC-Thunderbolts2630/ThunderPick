@@ -383,12 +383,8 @@ const TableRow = memo(function TableRow({
                                     [draftKey]: actualValue
                                 }));
                             }}
-                            className={clsx(
-                                "w-[310px] h-8 text-sm px-3 bg-gray-700/50 border border-gray-500/50 rounded focus:border-blue-500 focus:outline-none text-left",
-                                { "text-gray-500 bg-gray-800/50": !isActive }
-                            )}
-                            disabled={!isActive}
-                            placeholder="..."
+                            className="w-[310px] h-8 text-sm px-3 bg-gray-700/50 border border-gray-500/50 rounded focus:border-blue-500 focus:outline-none text-left"
+                            placeholder="Enter notes..."
                         />
                     </div>
                 );
