@@ -326,6 +326,8 @@ const TableRow = memo(function TableRow({
                 const draftKey = fieldName;
                 const displayValue = draftKey in draftTextValues ? draftTextValues[draftKey] : actualValue;
 
+                console.log('[TEXT COLUMN]', fieldName, 'isActive:', isActive, 'value:', actualValue, 'updateTextValue exists:', !!updateTextValue);
+
                 return (
                     <div
                         key={fieldName + data.teamNumber}
@@ -336,6 +338,7 @@ const TableRow = memo(function TableRow({
                             type="text"
                             value={displayValue}
                             onChange={(e) => {
+                                console.log('[TEXT INPUT] onChange:', e.target.value);
                                 // Update local draft state only
                                 setDraftTextValues(prev => ({
                                     ...prev,
@@ -343,9 +346,13 @@ const TableRow = memo(function TableRow({
                                 }));
                             }}
                             onBlur={(e) => {
+                                console.log('[TEXT INPUT] onBlur, value:', e.target.value, 'updateTextValue exists:', !!updateTextValue);
                                 // Commit on blur
                                 if (updateTextValue) {
                                     updateTextValue(data.teamNumber, fieldName, e.target.value);
+                                    console.log('[TEXT INPUT] Called updateTextValue');
+                                } else {
+                                    console.warn('[TEXT INPUT] updateTextValue not available!');
                                 }
                                 // Clear draft
                                 setDraftTextValues(prev => {

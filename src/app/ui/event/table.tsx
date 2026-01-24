@@ -193,10 +193,12 @@ export default function Table({
 
     // Handle text value updates and sync to parent
     const updateTextValue = (teamNumber: number, columnName: string, value: string) => {
+        console.log('[UPDATE TEXT] Team:', teamNumber, 'Column:', columnName, 'Value:', value);
         setDraggedData(prevData => {
             const updatedData = prevData.map(team => {
                 if (team.teamNumber === teamNumber) {
                     const key = columnName.toLowerCase().replace(/\s+/g, '');
+                    console.log('[UPDATE TEXT] Updating key:', key, 'for team:', teamNumber);
                     return { ...team, [key]: value };
                 }
                 return team;
