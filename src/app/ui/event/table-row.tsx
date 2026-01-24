@@ -333,6 +333,14 @@ const TableRow = memo(function TableRow({
                         key={fieldName + data.teamNumber}
                         className="flex items-center justify-center p-0 min-w-[320px] w-[320px] h-full border-l border-gray-500/50"
                         style={{ minHeight: '56px' }}
+                        onMouseDown={(e) => {
+                            // Prevent drag-and-drop from interfering with text input
+                            e.stopPropagation();
+                        }}
+                        onClick={(e) => {
+                            // Prevent drag-and-drop from interfering with text input
+                            e.stopPropagation();
+                        }}
                     >
                         <input
                             type="text"
@@ -349,6 +357,14 @@ const TableRow = memo(function TableRow({
                                     console.log('[TEXT INPUT] Updated draft state:', updated);
                                     return updated;
                                 });
+                            }}
+                            onMouseDown={(e) => {
+                                // Prevent drag-and-drop from stealing focus
+                                e.stopPropagation();
+                            }}
+                            onClick={(e) => {
+                                // Prevent drag-and-drop from stealing focus
+                                e.stopPropagation();
                             }}
                             onKeyPress={(e) => {
                                 console.log('[TEXT INPUT] Key pressed:', e.key, 'Key code:', e.keyCode);
