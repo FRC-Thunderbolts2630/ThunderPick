@@ -382,7 +382,8 @@ export default function Table({
         if (draggedData.length > 0 && onDataChange) {
             onDataChange(draggedData);
         }
-    }, [sortOrder, sortDirection, draggedData, onDataChange]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [sortOrder, sortDirection]);
 
     return (
         <div className={`overflow-x-scroll ${isCSVMode ? 'overflow-y-auto h-full' : 'md:overflow-x-clip min-h-1/2 md:min-h-3/5'} overscroll-none`}>
