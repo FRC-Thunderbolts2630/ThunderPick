@@ -230,6 +230,8 @@ function PicklistPage() {
             // This allows users to write: x ^ 2, x ^ 0.5 (square root), (a + b) ^ 1.5
             expression = expression.replace(/\^/g, '**');
 
+            console.log('[FORMULA] Original:', formula, 'Final expression:', expression);
+
             // Evaluate the expression safely
             const result = Function('"use strict"; return (' + expression + ')')();
 
@@ -255,6 +257,7 @@ function PicklistPage() {
 
     // Apply computed columns to data
     const applyComputedColumns = (data: CSVRowData[], columns: ComputedColumn[], fields: string[]): CSVRowData[] => {
+        console.log('[APPLY COMPUTED] Columns:', columns.map(c => c.name), 'Fields:', fields);
         return data.map(row => {
             const updatedRow = { ...row };
 
@@ -271,8 +274,11 @@ function PicklistPage() {
 
                 // For numeric and boolean columns, evaluate the formula
                 const value = evaluateFormula(column.formula, row, fields, column.type);
+                console.log('[EVALUATE] Column:', column.name, 'Formula:', column.formula, 'Result:', value, 'Team:', row.teamNumber);
                 if (value !== null) {
                     updatedRow[key] = value;
+                } else {
+                    console.warn('[EVALUATE] Null result for column:', column.name, 'Row:', row);
                 }
             }
 
