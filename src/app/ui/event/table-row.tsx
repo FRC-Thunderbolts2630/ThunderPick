@@ -338,12 +338,20 @@ const TableRow = memo(function TableRow({
                             type="text"
                             value={displayValue}
                             onChange={(e) => {
-                                console.log('[TEXT INPUT] onChange:', e.target.value);
+                                console.log('[TEXT INPUT] onChange fired! Value:', e.target.value, 'Key:', draftKey);
+                                e.stopPropagation();
                                 // Update local draft state only
-                                setDraftTextValues(prev => ({
-                                    ...prev,
-                                    [draftKey]: e.target.value
-                                }));
+                                setDraftTextValues(prev => {
+                                    const updated = {
+                                        ...prev,
+                                        [draftKey]: e.target.value
+                                    };
+                                    console.log('[TEXT INPUT] Updated draft state:', updated);
+                                    return updated;
+                                });
+                            }}
+                            onKeyPress={(e) => {
+                                console.log('[TEXT INPUT] Key pressed:', e.key, 'Key code:', e.keyCode);
                             }}
                             onBlur={(e) => {
                                 console.log('[TEXT INPUT] onBlur, value:', e.target.value, 'updateTextValue exists:', !!updateTextValue);
@@ -376,13 +384,18 @@ const TableRow = memo(function TableRow({
                                     e.currentTarget.blur();
                                 }
                             }}
-                            onFocus={() => {
+                            onFocus={(e) => {
+                                console.log('[TEXT INPUT] onFocus, initializing draft with:', actualValue);
+                                e.stopPropagation();
                                 // Initialize draft with current value when focusing
                                 setDraftTextValues(prev => ({
                                     ...prev,
                                     [draftKey]: actualValue
                                 }));
                             }}
+                            readOnly={false}
+                            autoComplete="off"
+                            spellCheck="false"
                             className="w-[310px] h-8 text-sm px-3 bg-gray-700/50 border border-gray-500/50 rounded focus:border-blue-500 focus:outline-none text-left"
                             placeholder="Enter notes..."
                         />
