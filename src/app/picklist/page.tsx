@@ -355,6 +355,11 @@ function PicklistPage() {
         const computedColumnNames = computedColumns.map(c => c.name);
         const baseFields = csvFields.filter(field => !computedColumnNames.includes(field));
 
+        console.log('[ADD COMPUTED] Adding column:', column.name, 'Type:', column.type, 'Formula:', column.formula);
+        console.log('[ADD COMPUTED] Base fields:', baseFields);
+        console.log('[ADD COMPUTED] CSV fields:', csvFields);
+        console.log('[ADD COMPUTED] First row keys:', Object.keys(csvData[0] || {}));
+
         // Strip non-text computed columns from data to get clean base
         // Preserve text column values as they are manually entered by users
         let baseData = csvData.map(row => {
@@ -396,6 +401,9 @@ function PicklistPage() {
 
         // Reapply all computed columns (including the new/updated one)
         let updatedData = applyComputedColumns(baseData, newComputedColumns, baseFields);
+
+        console.log('[ADD COMPUTED] After applying columns, first row:', updatedData[0]);
+        console.log('[ADD COMPUTED] Column key we added:', column.name.toLowerCase().replace(/\s+/g, ''));
 
         // Apply blacklist rules for boolean columns marked as blacklist
         updatedData = applyBlacklistRules(updatedData, newComputedColumns);
