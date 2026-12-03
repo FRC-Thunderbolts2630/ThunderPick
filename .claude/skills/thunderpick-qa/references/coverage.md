@@ -1,0 +1,66 @@
+# ThunderPick QA coverage map
+
+This table maps each feature to the test that covers it and the source files to check when that test fails. Keep it in sync when features or tests change.
+
+| Feature | Test (file › describe › test) | Source |
+|---|---|---|
+| Create, list, get, update, delete picklists | api.spec › API › full lifecycle | `src/app/api/picklists/route.ts`, `[id]/route.ts` |
+| Duplicate name rejected (case-insensitive) | api.spec › full lifecycle | unique index in `supabase/schema.sql`, `isUniqueViolation` |
+| Version conflict (409) and force overwrite | api.spec › full lifecycle; picklist.spec › Team collaboration › two tabs | `[id]/route.ts` PUT, `saveNow`/`resolveConflict` in `src/app/picklist/page.tsx` |
+| Input validation (400/404) | api.spec › rejects invalid input | `src/app/api/picklists/schema.ts` |
+| `/event/*` redirect | api.spec › legacy /event links | `next.config.mjs` |
+| Upload CSV, then the name dialog, then save to DB; URL `?id=` | picklist.spec › Create, save and reopen | `handleCSVUpload`, `handleCreate`, `src/app/ui/event/save-modal.tsx` |
+| Sidebar list and open | Create…; Save As + delete | `src/app/ui/event/saved-picklists-sidebar.tsx` |
+| Home page recent picklists | Create… | `src/app/page.tsx` |
+| `/picklist` reopens the last picklist; `?new=true` is empty | Create… | initial-load effect in `src/app/picklist/page.tsx` |
+| Opening a picklist fetches it once; a slow or duplicate response never overwrites edits (regression: lost edits) | Create… › loads it once | `loadFromDatabase` (request sequencing) in `page.tsx` |
+| TBA-style `frc254` / `FRC 694` team numbers | CSV parsing edge cases | team parsing in `csv-parser.ts` |
+| Picklist deleted by a teammate while editing: no autosave retry loop, table kept, save dialog with the old name | Team collaboration › deleted by a teammate | 404 branch of `doSave` in `page.tsx` |
+| CSV parsing: quotes, BOM/CRLF, bad and duplicate rows, Team+Team Number, colliding headers, blank cells | picklist.spec › CSV parsing edge cases | `src/app/lib/csv-parser.ts` |
+| Unsaved draft restored after reload | CSV parsing edge cases | draft effect in `src/app/picklist/page.tsx` |
+| Sorting by any column, including Team; blanks last | Table interactions; CSV edge cases | `sortRows` in `src/app/ui/event/table.tsx` |
+| Drag-and-drop renumbers picklist order and persists | Table interactions | `handleOnDragEnd` in `table.tsx` |
+| Order input, ▲/▼, Enter, duplicate warning | Table interactions | `src/app/ui/event/table-row.tsx` |
+| Blacklist/un-blacklist restores order; best pick updates | Table interactions | `setBlacklisted` in `table.tsx`, summary effect, `src/app/ui/event/summarizer.tsx` |
+| Numeric formula, formula using another computed column, `Climb %`-style names | Computed columns; CSV edge cases | `src/app/lib/formula.ts` |
+| Formula safety (no `fetch`, `=`, identifiers) | Computed columns | token whitelist in `formula.ts` |
+| Column-name collision rejected | Computed columns | `src/app/ui/event/computed-column-modal.tsx` |
+| Boolean blacklist rule (also applies to newly added teams) | Computed columns | `applyComputedColumns` in `formula.ts` |
+| Text/notes column persists | Computed columns | `updateTextValue` in `table.tsx`, text input in `table-row.tsx` |
+| Rename and delete computed column | Computed columns | `handleAddComputedColumn`, `handleDeleteComputedColumn` in `page.tsx` |
+| Update Data: new metrics, new teams and columns, recompute, keep order and notes | Computed columns + Update Data | `handleUpdateCSV` in `page.tsx` |
+| Autosave status and persistence | most UI tests (`waitForSaved` + reload/API) | autosave effect in `page.tsx` |
+| Save As copy | Team collaboration › save as copy | `handleSaveAs`/`handleCreate` |
+| Deleting the open picklist keeps the table as unsaved work | Team collaboration › save as copy | `handlePicklistDeleted` |
+| Real 2026 export (also used by every picklist.spec test): 74 teams and 27 columns, Rank column, negative values, all-zero heatmap columns, 5-digit teams | season-2026.spec › import, display… | `csv-parser.ts`, `table.tsx` (heatmap, sort), `table-row.tsx` |
+| Formulas and blacklist rule on real 2026 names; summary cards fall back to the best pick when there are no coral/algae columns | season-2026.spec › import, display… | `formula.ts`, summary effect in `table.tsx` |
+| Drag from far down a long list; typed order; persists | season-2026.spec › import, display… | `handleOnDragEnd`, autosave |
+| **Update Data after the list is built:** new values shown, unchanged values kept, order kept exactly, notes kept, computed values recalculated, the rule blacklists newly matching teams and keeps manual blacklists, a team missing from the file is kept, the new team is appended, the new column appears, saved and reloaded, a second identical upload changes nothing | season-2026.spec › update data after the list is built | `handleUpdateCSV` in `page.tsx`, `applyComputedColumns` |
+| No browser console errors | every UI test (`afterEach`) | — |
+
+## Fixtures (`e2e/fixtures/`)
+All UI tests use the real 2026 export. Expected values are computed from the files with the app's `parseCSV` (helpers `loadFixture`, `sortedBy`, `fmt` in `e2e/helpers.ts`).
+- `edge-cases.csv`: a deliberately malformed CSV using 2026 teams:
+  - a quoted comma and a quoted team number
+  - `frc2481` and `FRC 694` team numbers
+  - both "Team Number" and "Team" columns
+  - an `abc` row and a duplicate team
+  - `Auto EPA`/`AutoEPA` columns that collide
+  - a blank `Climb %` cell and an escaped quote
+- `season-2026.csv`: the real 2026 scouting export, copied from `test picklist 2026.csv`. It has 74 teams and 27 columns, with Rank filled, negative EPA/OPR values, many all-zero columns, 0–1 rate columns, and 5-digit teams. The tests compute their expectations from this file, so it can be replaced with a newer export.
+- `season-2026-update.csv`: the same export with deliberate edits:
+  - new `Epa Total Points` and `Tba Opr` values for 7457, 694 and 2122
+  - a new `Epa Auto Fuel` value for 359
+  - `Robot No Show`: 686 goes from 0 to 0.2, and 6238 goes from 0.1 to 0
+  - Rank swapped between 7457 and 1678
+  - team 10604 removed, team 12345 added
+  - a new `Scout Confidence` column
+
+## Product decisions the tests lock in
+- A team that stops matching a blacklist rule after Update Data **stays blacklisted** until someone unchecks it by hand. Rules only ever add to the blacklist. Change the "update data" test if this is changed on purpose.
+
+## Known gaps (not automated yet)
+- Mobile layout and touch drag.
+- The "unsaved changes" warning when leaving the page (`beforeunload`).
+- Behaviour when Supabase is down mid-session (the save-failed and retry path).
+- Very large CSVs and performance.

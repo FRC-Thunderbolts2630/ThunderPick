@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: single-area-run
+expected_outcome: |
+  Runs only the relevant e2e test (two-tab conflict) with -g instead of the whole suite, reports
+  whether conflict detection, "Overwrite with mine" and "Load their version" work, and explains
+  how the app prevents silent overwrites. Checks for QA leftovers afterwards.

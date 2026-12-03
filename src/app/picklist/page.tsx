@@ -2,701 +2,398 @@
 
 import { DocumentArrowUpIcon, ArrowLeftIcon } from "@heroicons/react/24/outline";
 import { rethinkSans } from "@/app/ui/fonts";
-import { useState, useEffect, Suspense } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback, Suspense } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
-import Link from "next/link";
 import Table from "@/app/ui/event/table";
-import { CSVRowData } from "@/app/lib/types";
+import { BLACKLIST_ORDER, ComputedColumn, CSVRowData, PicklistInput, SavedPicklist, SortDirection } from "@/app/lib/types";
 import Summarizer from "@/app/ui/event/summarizer";
 import SaveModal from "@/app/ui/event/save-modal";
 import Alert from "@/app/ui/alert";
-import SavedPicklistsSidebar, { savePicklistToStorage } from "@/app/ui/event/saved-picklists-sidebar";
-import ComputedColumnModal, { ComputedColumn } from "@/app/ui/event/computed-column-modal";
-import { parseCSV } from "@/app/lib/csv-parser";
+import SavedPicklistsSidebar from "@/app/ui/event/saved-picklists-sidebar";
+import ComputedColumnModal from "@/app/ui/event/computed-column-modal";
+import { fieldKey, parseCSV, STRUCTURAL_FIELDS } from "@/app/lib/csv-parser";
+import { applyComputedColumns } from "@/app/lib/formula";
+import { createPicklist, getPicklist, PicklistApiError, updatePicklist } from "@/app/lib/picklist-api";
 
-const STORAGE_KEY = 'thunderpick_table_state';
-const COMPUTED_COLUMNS_KEY = 'thunderpick_computed_columns';
-const SAVED_PICKLISTS_KEY = 'thunderpick_saved_picklists';
+// Unsaved work (a table that was never saved to the database) is kept here so a
+// refresh doesn't lose it. Saved picklists live in the database only.
+const DRAFT_KEY = 'thunderpick_draft';
+// Last picklist opened in this browser, reopened when visiting /picklist without params.
+const LAST_PICKLIST_KEY = 'thunderpick_last_picklist_id';
+const AUTOSAVE_DELAY_MS = 1500;
+
+type PicklistMeta = { id: string; name: string; version: number };
+type SaveStatus = 'idle' | 'saving' | 'saved' | 'error' | 'conflict';
+type ModalMode = null | 'save' | 'saveAs' | 'firstSave' | 'deleted';
+
+const safeStorage = {
+    get(key: string): string | null {
+        try { return localStorage.getItem(key); } catch { return null; }
+    },
+    set(key: string, value: string): boolean {
+        try { localStorage.setItem(key, value); return true; } catch { return false; }
+    },
+    remove(key: string) {
+        try { localStorage.removeItem(key); } catch { /* ignore */ }
+    },
+};
 
 function PicklistPage() {
     const searchParams = useSearchParams();
     const router = useRouter();
-    const source = searchParams?.get('source'); // 'upload' | 'load' | null
+    const urlId = searchParams?.get('id') ?? null;
     const isNewPicklist = searchParams?.get('new') === 'true';
 
-    // ============================================
-    // STATE: Upload & Table Data
-    // ============================================
-    const [uploadStatus, setUploadStatus] = useState<'idle' | 'parsing' | 'ready' | 'error'>('idle');
-    const [error, setError] = useState<string | null>(null);
+    // Table data
     const [csvData, setCSVData] = useState<CSVRowData[]>([]);
     const [csvFields, setCSVFields] = useState<string[]>([]);
-
-    // Table UI state
-    const [sortOrder, setSortOrder] = useState("Picklist Order");
-    const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc');
-    const [isModalOpen, setModalStatus] = useState(false);
-    const [[alertType, alertMessage], setAlertInfo] = useState(["", ""]);
-    const [isStateLoaded, setIsStateLoaded] = useState(false);
-    const [sidebarRefreshKey, setSidebarRefreshKey] = useState(0);
     const [computedColumns, setComputedColumns] = useState<ComputedColumn[]>([]);
+    const [sortOrder, setSortOrder] = useState("Picklist Order");
+    const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
+
+    // Upload / loading
+    const [uploadStatus, setUploadStatus] = useState<'idle' | 'parsing' | 'ready' | 'error'>('idle');
+    const [error, setError] = useState<string | null>(null);
+    const [isLoading, setIsLoading] = useState(false);
+    const [isReady, setIsReady] = useState(false);
+
+    // Database picklist currently open (null = unsaved table)
+    const [picklist, setPicklist] = useState<PicklistMeta | null>(null);
+    const [lastSavedJson, setLastSavedJson] = useState<string | null>(null);
+    const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
+    const [saveError, setSaveError] = useState<string | null>(null);
+
+    // UI
+    const [modalMode, setModalMode] = useState<ModalMode>(null);
+    const [deletedName, setDeletedName] = useState('');
+    const [[alertType, alertMessage, alertId], setAlert] = useState<[string, string, number]>(["", "", 0]);
+    const [sidebarRefreshKey, setSidebarRefreshKey] = useState(0);
     const [isComputedColumnModalOpen, setComputedColumnModalOpen] = useState(false);
     const [editingColumn, setEditingColumn] = useState<ComputedColumn | null>(null);
-    const [currentPicklistName, setCurrentPicklistName] = useState<string | null>(null);
-    const [currentPicklistId, setCurrentPicklistId] = useState<string | null>(null);
-    const [isSaveAsNew, setIsSaveAsNew] = useState(false);
-
-    // Single gate: table is ready when we have data
-    const hasTableData = csvData.length > 0;
-
-    // Debug: Verify page loaded
-    console.log('[PAGE LOAD] ThunderPick ready | hasTableData:', hasTableData, '| uploadStatus:', uploadStatus);
-
-    // Load state from localStorage on mount
-    useEffect(() => {
-        if (typeof window !== 'undefined') {
-            try {
-                // PRIORITY 1: Handle picklist load from home page
-                if (source === 'load') {
-                    const pendingPicklist = localStorage.getItem('thunderpick_pending_load');
-                    if (pendingPicklist) {
-                        const picklist = JSON.parse(pendingPicklist);
-                        setCSVData(picklist.data);
-                        setCSVFields(picklist.fields);
-                        setSortOrder(picklist.sortOrder || "Picklist Order");
-                        setSortDirection(picklist.sortDirection || 'asc');
-                        setComputedColumns(picklist.computedColumns || []);
-                        setCurrentPicklistId(picklist.id);
-                        setCurrentPicklistName(picklist.name);
-                        setUploadStatus('ready');
-
-                        // Clear temporary storage
-                        localStorage.removeItem('thunderpick_pending_load');
-                        console.log('[DATA RECEPTION] Loaded saved picklist from home page:', picklist.name);
-                        setIsStateLoaded(true);
-                        return; // Skip other loading logic
-                    }
-                }
-
-                // PRIORITY 2: Skip auto-restore if ?new=true
-                if (isNewPicklist) {
-                    console.log('[NEW PICKLIST] Starting fresh - skipping auto-restore');
-                    setIsStateLoaded(true);
-                    return;
-                }
-
-                // PRIORITY 3: Normal auto-restore behavior (existing logic)
-                const saved = localStorage.getItem(STORAGE_KEY);
-                let hasLoadedState = false;
-                let loadedComputedColumnsFromPicklist = false;
-
-                if (saved) {
-                    const state = JSON.parse(saved);
-                    // Only load if there's actual data
-                    if (state.csvData && state.csvData.length > 0) {
-                        setCSVData(state.csvData);
-                        setCSVFields(state.csvFields || []);
-                        setSortOrder(state.sortOrder || "Picklist Order");
-                        setSortDirection(state.sortDirection || 'asc');
-                        setUploadStatus('ready');
-                        hasLoadedState = true;
-                    }
-                }
-
-                // If no current state was loaded, try to auto-restore the most recent saved picklist
-                if (!hasLoadedState) {
-                    const savedPicklistsStr = localStorage.getItem(SAVED_PICKLISTS_KEY);
-                    if (savedPicklistsStr) {
-                        const savedPicklists = JSON.parse(savedPicklistsStr);
-                        if (Array.isArray(savedPicklists) && savedPicklists.length > 0) {
-                            // Find the most recent picklist by timestamp
-                            const mostRecent = savedPicklists.reduce((latest: any, current: any) => {
-                                return (current.timestamp > latest.timestamp) ? current : latest;
-                            });
-
-                            // Auto-load the most recent picklist
-                            if (mostRecent && mostRecent.data && mostRecent.data.length > 0) {
-                                setCSVData(mostRecent.data);
-                                setCSVFields(mostRecent.fields || []);
-                                setSortOrder(mostRecent.sortOrder || "Picklist Order");
-                                setSortDirection(mostRecent.sortDirection || 'asc');
-                                setCurrentPicklistName(mostRecent.name);
-                                setCurrentPicklistId(mostRecent.id);
-                                setUploadStatus('ready');
-                                hasLoadedState = true;
-
-                                // Load computed columns from the picklist if available
-                                if (mostRecent.computedColumns) {
-                                    setComputedColumns(mostRecent.computedColumns.map((col: any) => ({
-                                        name: col.name,
-                                        formula: col.formula,
-                                        type: col.type || 'numeric',
-                                        isBlacklist: col.isBlacklist || false
-                                    })));
-                                    loadedComputedColumnsFromPicklist = true;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Load computed columns from general storage if not already loaded from picklist
-                if (!loadedComputedColumnsFromPicklist) {
-                    const savedComputedColumns = localStorage.getItem(COMPUTED_COLUMNS_KEY);
-                    if (savedComputedColumns) {
-                        setComputedColumns(JSON.parse(savedComputedColumns));
-                    }
-                }
-            } catch (e) {
-                console.error('Failed to load state from localStorage:', e);
-            }
-            setIsStateLoaded(true);
-        }
-    }, [source, isNewPicklist]);
-
-    // Save state to localStorage whenever it changes
-    useEffect(() => {
-        if (typeof window !== 'undefined' && isStateLoaded) {
-            try {
-                const state = {
-                    csvData,
-                    csvFields,
-                    sortOrder,
-                    sortDirection,
-                    timestamp: Date.now()
-                };
-                localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-            } catch (e) {
-                console.error('Failed to save state to localStorage:', e);
-            }
-        }
-    }, [csvData, csvFields, sortOrder, sortDirection, isStateLoaded]);
-
-    // Save computed columns to localStorage whenever they change
-    useEffect(() => {
-        if (typeof window !== 'undefined' && isStateLoaded) {
-            try {
-                localStorage.setItem(COMPUTED_COLUMNS_KEY, JSON.stringify(computedColumns));
-            } catch (e) {
-                console.error('Failed to save computed columns to localStorage:', e);
-            }
-        }
-    }, [computedColumns, isStateLoaded]);
-
-    // Evaluate a formula for a given row
-    const evaluateFormula = (formula: string, row: CSVRowData, fields: string[], columnType: 'numeric' | 'boolean' | 'text' = 'numeric'): number | string | null => {
-        // For text columns, return empty string (will be filled by user later)
-        if (columnType === 'text') {
-            return '';
-        }
-
-        console.log('[EVAL START] Formula:', formula, 'Type:', columnType, 'Row keys:', Object.keys(row), 'Fields:', fields);
-
-        try {
-            // Replace column names with actual values
-            let expression = formula;
-
-            // Sort fields by length (longest first) to match longer names before shorter ones
-            const sortedFields = [...fields].sort((a, b) => b.length - a.length);
-
-            for (const field of sortedFields) {
-                if (['Picklist Order', 'Team', 'Rank'].includes(field)) continue;
-
-                // Get the value from the row
-                const dataKey = field.toLowerCase().replace(/\s+/g, '');
-                let value = row[dataKey as keyof typeof row];
-
-                // Try exact match if dataKey doesn't work
-                if (value === undefined) {
-                    const matchingKey = Object.keys(row).find(
-                        key => key.toLowerCase() === field.toLowerCase().replace(/\s+/g, '')
-                    );
-                    if (matchingKey) {
-                        value = row[matchingKey as keyof typeof row];
-                    }
-                }
-
-                // Replace column name with value if it's numeric
-                if (typeof value === 'number') {
-                    // Use word boundaries to avoid partial matches and handle case insensitively
-                    const regex = new RegExp('\\b' + field.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'gi');
-                    expression = expression.replace(regex, `(${value})`);
-                } else if (value === undefined || value === null) {
-                    // If value is missing, replace with 0
-                    const regex = new RegExp('\\b' + field.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'gi');
-                    expression = expression.replace(regex, '0');
-                }
-            }
-
-            // Convert ^ to ** for exponentiation (power operations)
-            // This allows users to write: x ^ 2, x ^ 0.5 (square root), (a + b) ^ 1.5
-            expression = expression.replace(/\^/g, '**');
-
-            console.log('[FORMULA] Original:', formula, 'Final expression:', expression);
-
-            // Evaluate the expression safely
-            const result = Function('"use strict"; return (' + expression + ')')();
-
-            // Handle numeric columns
-            if (columnType === 'numeric') {
-                if (typeof result === 'number' && !isNaN(result) && isFinite(result)) {
-                    return result;
-                }
-            }
-            // Handle boolean columns
-            else if (columnType === 'boolean') {
-                if (typeof result === 'boolean') {
-                    return result ? 'Yes' : 'No';
-                }
-            }
-
-            return null;
-        } catch (e) {
-            console.error('Failed to evaluate formula:', formula, e);
-            return null;
-        }
-    };
-
-    // Apply computed columns to data
-    const applyComputedColumns = (data: CSVRowData[], columns: ComputedColumn[], fields: string[]): CSVRowData[] => {
-        console.log('[APPLY COMPUTED] Columns:', columns.map(c => c.name), 'Fields:', fields);
-        return data.map(row => {
-            const updatedRow = { ...row };
-
-            for (const column of columns) {
-                const key = column.name.toLowerCase().replace(/\s+/g, '');
-
-                // For text columns, preserve existing values (only set if not already present)
-                if (column.type === 'text') {
-                    if (updatedRow[key] === undefined) {
-                        updatedRow[key] = '';
-                    }
-                    continue;
-                }
-
-                // For numeric and boolean columns, evaluate the formula
-                const value = evaluateFormula(column.formula, row, fields, column.type);
-                console.log('[EVALUATE] Column:', column.name, 'Formula:', column.formula, 'Result:', value, 'Team:', row.teamNumber);
-                if (value !== null) {
-                    updatedRow[key] = value;
-                } else {
-                    console.warn('[EVALUATE] Null result for column:', column.name, 'Row:', row);
-                }
-            }
-
-            return updatedRow;
-        });
-    };
-
-    // Apply blacklist rules based on boolean computed columns marked as blacklist
-    const applyBlacklistRules = (data: CSVRowData[], columns: ComputedColumn[]): CSVRowData[] => {
-        // Get all blacklist columns (boolean type with isBlacklist flag)
-        const blacklistColumns = columns.filter(col => col.type === 'boolean' && col.isBlacklist === true);
-
-        if (blacklistColumns.length === 0) {
-            return data; // No blacklist rules to apply
-        }
-
-        return data.map(row => {
-            const updatedRow = { ...row };
-
-            // Check each blacklist column
-            for (const column of blacklistColumns) {
-                const key = column.name.toLowerCase().replace(/\s+/g, '');
-                const value = updatedRow[key];
-
-                // If the condition is "Yes" (true), blacklist this team
-                if (value === 'Yes') {
-                    // Only blacklist if not already blacklisted (respect manual overrides)
-                    // If picklistOrder is not 999, it means the team is not blacklisted
-                    // We blacklist by setting picklistOrder to 999
-                    if (updatedRow.picklistOrder !== 999) {
-                        updatedRow.picklistOrder = 999;
-                    }
-                    // Note: We don't break here because multiple blacklist rules can apply
-                }
-            }
-
-            return updatedRow;
-        });
-    };
-
-    // Add computed column names to fields array
-    const getFieldsWithComputedColumns = (baseFields: string[], columns: ComputedColumn[]): string[] => {
-        // Add computed columns after the base fields
-        return [...baseFields, ...columns.map(c => c.name)];
-    };
-
-    // Handle adding a new computed column
-    const handleAddComputedColumn = (column: ComputedColumn) => {
-        // Check if we're editing an existing column (by checking if editingColumn is set)
-        const isEditing = !!editingColumn;
-        const oldColumnName = editingColumn?.name;
-        const nameChanged = isEditing && oldColumnName !== column.name;
-
-        let newComputedColumns: ComputedColumn[];
-        let message: string;
-
-        if (isEditing) {
-            // Update existing column
-            newComputedColumns = computedColumns.map(c =>
-                c.name === oldColumnName ? column : c
-            );
-            message = nameChanged
-                ? `Computed column renamed from "${oldColumnName}" to "${column.name}" and updated successfully!`
-                : `Computed column "${column.name}" updated successfully!`;
-        } else {
-            // Add new column
-            newComputedColumns = [...computedColumns, column];
-            message = `Computed column "${column.name}" added successfully!`;
-        }
-
-        // Get base fields (non-computed columns)
-        const computedColumnNames = computedColumns.map(c => c.name);
-        const baseFields = csvFields.filter(field => !computedColumnNames.includes(field));
-
-        console.log('[ADD COMPUTED] Adding column:', column.name, 'Type:', column.type, 'Formula:', column.formula);
-        console.log('[ADD COMPUTED] Base fields:', baseFields);
-        console.log('[ADD COMPUTED] CSV fields:', csvFields);
-        console.log('[ADD COMPUTED] First row keys:', Object.keys(csvData[0] || {}));
-
-        // Strip non-text computed columns from data to get clean base
-        // Preserve text column values as they are manually entered by users
-        let baseData = csvData.map(row => {
-            const newRow = { ...row };
-            computedColumns.forEach(col => {
-                // Only strip non-text columns (numeric/boolean need recomputation)
-                if (col.type !== 'text') {
-                    const dataKey = col.name.toLowerCase().replace(/\s+/g, '');
-                    const matchingKey = Object.keys(newRow).find(
-                        key => key.toLowerCase() === dataKey
-                    );
-                    if (matchingKey) {
-                        delete newRow[matchingKey];
-                    }
-                }
-            });
-            return newRow;
-        });
-
-        // If name changed, migrate text column data from old key to new key
-        if (nameChanged && column.type === 'text') {
-            const oldKey = oldColumnName!.toLowerCase().replace(/\s+/g, '');
-            const newKey = column.name.toLowerCase().replace(/\s+/g, '');
-
-            baseData = baseData.map(row => {
-                const newRow = { ...row };
-                const matchingOldKey = Object.keys(newRow).find(
-                    key => key.toLowerCase() === oldKey
-                );
-                if (matchingOldKey) {
-                    // Copy value to new key
-                    newRow[newKey] = newRow[matchingOldKey];
-                    // Delete old key
-                    delete newRow[matchingOldKey];
-                }
-                return newRow;
-            });
-        }
-
-        // Reapply all computed columns (including the new/updated one)
-        let updatedData = applyComputedColumns(baseData, newComputedColumns, baseFields);
-
-        console.log('[ADD COMPUTED] After applying columns, first row:', updatedData[0]);
-        console.log('[ADD COMPUTED] Column key we added:', column.name.toLowerCase().replace(/\s+/g, ''));
-
-        // Apply blacklist rules for boolean columns marked as blacklist
-        updatedData = applyBlacklistRules(updatedData, newComputedColumns);
-
-        // Update fields array, preserving column position
-        let updatedFields: string[];
-        if (nameChanged && oldColumnName) {
-            // Replace old name with new name at the same position
-            updatedFields = csvFields.map(field =>
-                field === oldColumnName ? column.name : field
-            );
-        } else if (isEditing) {
-            // Just keep the same fields (name didn't change)
-            updatedFields = csvFields;
-        } else {
-            // Adding new column - append to end
-            updatedFields = getFieldsWithComputedColumns(baseFields, newComputedColumns);
-        }
-
-        setComputedColumns(newComputedColumns);
-        setCSVData(updatedData);
-        setCSVFields(updatedFields);
-        setEditingColumn(null); // Clear editing state
-
-        setAlertInfo(["Success", message]);
-    };
-
-    // ============================================
-    // CSV UPLOAD HANDLER
-    // ============================================
-
-    /**
-     * Main CSV upload handler - called when file is selected
-     * Handles: Read → Parse → Validate → Update State → Mount Table
-     */
-    const handleCSVUpload = async (file: File) => {
-        console.log('[CSV UPLOAD] File selected:', file.name, file.size, 'bytes');
-
-        // 1. Set parsing status
-        setUploadStatus('parsing');
-        setError(null);
-
-        try {
-            // 2. Read file
-            const text = await file.text();
-            console.log('[CSV UPLOAD] File read:', text.length, 'characters');
-
-            // 3. Parse CSV using shared parser
-            const { data, fields } = parseCSV(text);
-            console.log('[CSV UPLOAD] Parsed:', data.length, 'rows,', fields.length, 'columns');
-
-            // 4. Validate
-            if (data.length === 0) {
-                throw new Error("No valid data found in CSV file");
-            }
-
-            // 5. ONE ATOMIC STATE UPDATE
-            // Clear previous state and set new data
-            setCSVData(data);
-            setCSVFields(fields);
-            setComputedColumns([]); // Fresh upload = clear computed columns
-            setCurrentPicklistId(null);
-            setCurrentPicklistName(null);
-            setSortOrder("Picklist Order");
-            setSortDirection('asc');
-            setUploadStatus('ready');
-
-            console.log('[CSV UPLOAD] ✅ SUCCESS - Table ready with', data.length, 'teams');
-
-        } catch (err) {
-            console.error('[CSV UPLOAD] ❌ ERROR:', err);
-            const message = err instanceof Error ? err.message : "Failed to parse CSV file";
-            setError(message);
-            setUploadStatus('error');
-        }
-    };
-
-    /**
-     * Trigger file input programmatically
-     */
-    const triggerFileUpload = () => {
-        console.log('[TRIGGER] Upload button clicked');
-        const input = document.getElementById('csv-file-input') as HTMLInputElement;
-        if (input) {
-            console.log('[TRIGGER] Input element found, triggering click');
-            input.click();
-        } else {
-            console.error('[TRIGGER] Input element not found!');
-        }
-    };
-
-    const parseUpdateCSV = (csvText: string): Map<number, Record<string, any>> => {
-        const lines = csvText.trim().split('\n');
-
-        if (lines.length < 2) {
-            throw new Error("CSV must have at least a header row and one data row");
-        }
-
-        // Parse headers
-        const headers = lines[0].split(',').map(h => h.trim());
-
-        // Find the team number column index
-        const teamNumberIndex = headers.findIndex(h =>
-            h.toLowerCase() === 'team number' || h.toLowerCase() === 'team'
-        );
-
-        if (teamNumberIndex === -1) {
-            throw new Error("CSV must have a 'Team Number' or 'Team' column");
-        }
-
-        // Create a map of team number to metric data (NO picklistOrder generation)
-        const dataMap = new Map<number, Record<string, any>>();
-
-        for (let i = 1; i < lines.length; i++) {
-            const line = lines[i].trim();
-            if (!line) continue;
-
-            const cells = line.split(',').map(c => c.trim());
-            if (cells.length !== headers.length) continue;
-
-            // Get team number
-            const teamNumber = parseInt(cells[teamNumberIndex]);
-            if (Number.isNaN(teamNumber) || teamNumber <= 0) {
-                continue;
-            }
-
-            // Create data object with only metrics (NO picklistOrder)
-            const rowData: Record<string, any> = {};
-
-            headers.forEach((header, index) => {
-                if (index === teamNumberIndex) return; // Skip team number itself
-
-                // Normalize header to check for variations
-                const normalizedHeader = header.toLowerCase().replace(/[\s_-]/g, '');
-
-                // IGNORE any variation of Team or Picklist Order
-                if (normalizedHeader === 'team') return;
-                if (normalizedHeader === 'picklistorder') return;
-
-                const value = cells[index];
-                const numValue = parseFloat(value);
-
-                // Store as number if valid, otherwise as string
-                const key = header.toLowerCase().replace(/\s+/g, '');
-                rowData[key] = !Number.isNaN(numValue) ? numValue : value;
-            });
-
-            dataMap.set(teamNumber, rowData);
-        }
-
-        return dataMap;
-    };
-
-    const handleUpdateCSV = async (event: React.ChangeEvent<HTMLInputElement>) => {
-        const file = event.target.files?.[0];
-        if (!file) return;
-
-        setUploadStatus('parsing');
-        setError(null);
-
-        try {
-            const text = await file.text();
-            const newDataMap = parseUpdateCSV(text);
-
-            if (newDataMap.size === 0) {
-                setError("No valid data found in CSV file");
-                setUploadStatus('error');
-                return;
-            }
-
-            // Update existing data: preserve ALL structure, only update numeric metrics
-            const updatedData = csvData.map(existingRow => {
-                const newMetrics = newDataMap.get(existingRow.teamNumber);
-
-                if (!newMetrics) {
-                    // Team not in new CSV, keep existing row COMPLETELY unchanged
-                    return existingRow;
-                }
-
-                // Start with ALL existing fields (preserves everything)
-                const updated: CSVRowData = { ...existingRow };
-
-                // CRITICAL: Explicitly lock these fields - they must NEVER change
-                updated.teamNumber = existingRow.teamNumber;
-                updated.picklistOrder = existingRow.picklistOrder;
-
-                // Only overwrite metric fields from new CSV data
-                Object.keys(newMetrics).forEach(key => {
-                    // Skip any key that could be team or picklistOrder (multiple case variations)
-                    const lowerKey = key.toLowerCase();
-                    if (lowerKey.includes('team') || lowerKey.includes('picklist')) {
-                        return; // Skip completely
-                    }
-                    // Overwrite metric value from new CSV
-                    updated[key] = newMetrics[key];
-                });
-
-                return updated;
-            });
-
-            // Do NOT recompute computed columns - preserve existing values
-            // Only base metrics from CSV are updated, all computed values stay as-is
-            setCSVData(updatedData);
-            setAlertInfo(["Success", "Data updated. Picklist order and computed columns preserved."]);
-            setUploadStatus('ready');
-
-            // Reset the file input
-            event.target.value = '';
-        } catch (err) {
-            setError(err instanceof Error ? err.message : "Failed to update CSV file");
-            setUploadStatus('error');
-        }
-    };
-
     const [bestPick, setBestPick] = useState<CSVRowData>({ teamNumber: 0, picklistOrder: 0 });
     const [bestCoralBot, setBestCoralBot] = useState(0);
     const [bestAlgaeBot, setBestAlgaeBot] = useState(0);
 
-    // Handle data changes from table (including picklistOrder updates)
-    const handleDataChange = (updatedData: CSVRowData[]) => {
-        setCSVData(updatedData);
-    };
+    const setAlertInfo = useCallback(([type, message]: [string, string]) => {
+        setAlert([type, message, Date.now()]);
+    }, []);
 
-    // Handle column header click for sorting
-    const handleColumnSort = (columnName: string) => {
-        if (sortOrder === columnName) {
-            // Toggle direction if clicking same column
-            setSortDirection(sortDirection === 'asc' ? 'desc' : 'asc');
-        } else {
-            // New column - default to desc (except Picklist Order which defaults to asc)
-            setSortOrder(columnName);
-            setSortDirection(columnName === 'Picklist Order' ? 'asc' : 'desc');
+    const hasTableData = csvData.length > 0;
+
+    // ============================================
+    // Apply a picklist loaded from the database
+    // ============================================
+    const applyPicklist = useCallback((p: SavedPicklist) => {
+        setCSVData(p.data);
+        setCSVFields(p.fields);
+        setComputedColumns(p.computedColumns ?? []);
+        setSortOrder(p.sortOrder || "Picklist Order");
+        setSortDirection(p.sortDirection || 'asc');
+        setPicklist({ id: p.id, name: p.name, version: p.version });
+        setLastSavedJson(JSON.stringify(toInput(p.name, p.data, p.fields, p.sortOrder || "Picklist Order", p.sortDirection || 'asc', p.computedColumns ?? [])));
+        setSaveStatus('idle');
+        setSaveError(null);
+        setUploadStatus('ready');
+        safeStorage.set(LAST_PICKLIST_KEY, p.id);
+    }, []);
+
+    // Only the newest load may update the table. Without this, a duplicate or older
+    // request that finishes late overwrites edits made after the first response arrived.
+    const loadSeqRef = useRef(0);
+    const loadingIdRef = useRef<string | null>(null);
+    const loadFromDatabase = useCallback(async (id: string, force = false) => {
+        if (!force && loadingIdRef.current === id) return; // same picklist already loading
+        const seq = ++loadSeqRef.current;
+        loadingIdRef.current = id;
+        setIsLoading(true);
+        try {
+            const p = await getPicklist(id);
+            if (seq === loadSeqRef.current) applyPicklist(p);
+        } catch (e) {
+            if (seq !== loadSeqRef.current) return;
+            if (e instanceof PicklistApiError && e.status === 404) {
+                safeStorage.remove(LAST_PICKLIST_KEY);
+            }
+            setAlertInfo(["Error", e instanceof Error ? e.message : "Failed to load picklist."]);
+        } finally {
+            if (seq === loadSeqRef.current) {
+                loadingIdRef.current = null;
+                setIsLoading(false);
+                setIsReady(true);
+            }
+        }
+    }, [applyPicklist, setAlertInfo]);
+
+    // ============================================
+    // Initial load (URL id -> draft -> last opened picklist)
+    // ============================================
+    const currentIdRef = useRef<string | null>(null);
+    currentIdRef.current = picklist?.id ?? null;
+    const hasDataRef = useRef(false);
+    hasDataRef.current = csvData.length > 0;
+
+    useEffect(() => {
+        if (urlId) {
+            // Already showing it (e.g. right after saving we update the URL).
+            if (urlId === currentIdRef.current) { setIsReady(true); return; }
+            loadFromDatabase(urlId);
+            return;
+        }
+
+        // Plain /picklist while a table is already on screen (e.g. after an upload): keep it.
+        if (isNewPicklist || hasDataRef.current) {
+            setIsReady(true);
+            return;
+        }
+
+        try {
+            const draftStr = safeStorage.get(DRAFT_KEY);
+            if (draftStr) {
+                const draft = JSON.parse(draftStr);
+                if (Array.isArray(draft.data) && draft.data.length > 0) {
+                    setCSVData(draft.data);
+                    setCSVFields(draft.fields ?? []);
+                    setComputedColumns(draft.computedColumns ?? []);
+                    setSortOrder(draft.sortOrder || "Picklist Order");
+                    setSortDirection(draft.sortDirection || 'asc');
+                    setUploadStatus('ready');
+                    setIsReady(true);
+                    return;
+                }
+            }
+        } catch (e) {
+            console.error('Failed to restore draft:', e);
+        }
+
+        const lastId = safeStorage.get(LAST_PICKLIST_KEY);
+        if (lastId) {
+            router.replace(`/picklist?id=${encodeURIComponent(lastId)}`);
+            return;
+        }
+        setIsReady(true);
+    }, [urlId, isNewPicklist, loadFromDatabase, router]);
+
+    // ============================================
+    // Draft buffer for tables that are not saved to the database yet
+    // ============================================
+    const draftWarnedRef = useRef(false);
+    useEffect(() => {
+        if (!isReady || picklist || csvData.length === 0) return;
+        const ok = safeStorage.set(DRAFT_KEY, JSON.stringify({
+            data: csvData, fields: csvFields, computedColumns, sortOrder, sortDirection,
+        }));
+        if (!ok && !draftWarnedRef.current) {
+            draftWarnedRef.current = true;
+            setAlertInfo(["Error", "Browser storage is full; unsaved changes may be lost. Save the picklist to keep it."]);
+        }
+    }, [csvData, csvFields, computedColumns, sortOrder, sortDirection, picklist, isReady, setAlertInfo]);
+
+    // ============================================
+    // Autosave to the database
+    // ============================================
+    const currentInput = useMemo(
+        () => picklist ? toInput(picklist.name, csvData, csvFields, sortOrder, sortDirection, computedColumns) : null,
+        [picklist, csvData, csvFields, sortOrder, sortDirection, computedColumns]
+    );
+    const currentJson = useMemo(() => currentInput ? JSON.stringify(currentInput) : null, [currentInput]);
+    const isDirty = !!picklist && currentJson !== lastSavedJson;
+
+    const latestRef = useRef({ picklist, currentInput, currentJson });
+    latestRef.current = { picklist, currentInput, currentJson };
+    const inFlightRef = useRef<Promise<boolean> | null>(null);
+
+    // Save the current table to the open picklist. Resolves to true on success.
+    const saveNow = useCallback(async (force = false): Promise<boolean> => {
+        // Wait for a save already in progress, then save whatever is newest.
+        while (inFlightRef.current) await inFlightRef.current;
+        const run = doSave(force);
+        inFlightRef.current = run;
+        try {
+            return await run;
+        } finally {
+            inFlightRef.current = null;
+        }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+    const doSave = async (force: boolean): Promise<boolean> => {
+        const { picklist: meta, currentInput: input, currentJson: json } = latestRef.current;
+        if (!meta || !input) return false;
+        setSaveStatus('saving');
+        try {
+            const saved = await updatePicklist(meta.id, input, meta.version, force);
+            setPicklist(prev => prev && prev.id === saved.id ? { ...prev, version: saved.version } : prev);
+            setLastSavedJson(json);
+            setSaveStatus('saved');
+            setSaveError(null);
+            return true;
+        } catch (e) {
+            if (e instanceof PicklistApiError && e.reason === 'version_conflict') {
+                setSaveStatus('conflict');
+            } else if (e instanceof PicklistApiError && e.status === 404) {
+                // A teammate deleted this picklist. Stop autosaving (it would retry forever),
+                // keep the table as unsaved work, and offer to save it under the same name.
+                setPicklist(null);
+                setLastSavedJson(null);
+                setSaveStatus('idle');
+                setSaveError(null);
+                safeStorage.remove(LAST_PICKLIST_KEY);
+                router.replace('/picklist?new=true');
+                setDeletedName(meta.name);
+                setModalMode('deleted');
+                setAlertInfo(["Error", "This picklist was deleted by a teammate. Your table is kept; save it as a new picklist."]);
+            } else {
+                setSaveStatus('error');
+                setSaveError(e instanceof Error ? e.message : 'Save failed.');
+            }
+            return false;
         }
     };
 
-    // Handle computed column deletion
-    const handleDeleteComputedColumn = (columnName: string) => {
-        // Remove from computed columns
-        const updatedComputedColumns = computedColumns.filter(col => col.name !== columnName);
+    useEffect(() => {
+        if (!isDirty || saveStatus === 'conflict' || saveStatus === 'saving') return;
+        const timer = setTimeout(() => saveNow(), saveStatus === 'error' ? AUTOSAVE_DELAY_MS * 4 : AUTOSAVE_DELAY_MS);
+        return () => clearTimeout(timer);
+    }, [currentJson, isDirty, saveStatus, saveNow]);
 
-        // Get base CSV fields (fields that aren't computed columns)
-        const computedColumnNames = computedColumns.map(col => col.name);
-        const baseFields = csvFields.filter(field => !computedColumnNames.includes(field));
+    // Warn before leaving with unsaved changes.
+    useEffect(() => {
+        const hasUnsaved = isDirty || saveStatus === 'saving';
+        if (!hasUnsaved) return;
+        const handler = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
+        window.addEventListener('beforeunload', handler);
+        return () => window.removeEventListener('beforeunload', handler);
+    }, [isDirty, saveStatus]);
 
-        // Strip ALL computed column values from data to get base data
-        // Preserve text columns except the one being deleted
-        const baseData = csvData.map(row => {
-            const newRow = { ...row };
-            computedColumns.forEach(col => {
-                // Strip non-text columns and the column being deleted
-                if (col.type !== 'text' || col.name === columnName) {
-                    const dataKey = col.name.toLowerCase().replace(/\s+/g, '');
-                    const matchingKey = Object.keys(newRow).find(
-                        key => key.toLowerCase() === dataKey
-                    );
-                    if (matchingKey) {
-                        delete newRow[matchingKey];
-                    }
-                }
+    const resolveConflict = async (keep: 'mine' | 'theirs') => {
+        if (!picklist) return;
+        if (keep === 'mine') {
+            await saveNow(true);
+        } else {
+            await loadFromDatabase(picklist.id, true);
+        }
+    };
+
+    // ============================================
+    // Saving: first save / save as / manual save
+    // ============================================
+    const handleCreate = async (name: string) => {
+        const input = toInput(name, csvData, csvFields, sortOrder, sortDirection, computedColumns);
+        const saved = await createPicklist(input); // throws -> modal shows the error
+        setPicklist({ id: saved.id, name: saved.name, version: saved.version });
+        setLastSavedJson(JSON.stringify(input));
+        setSaveStatus('saved');
+        setSaveError(null);
+        setModalMode(null);
+        safeStorage.remove(DRAFT_KEY);
+        safeStorage.set(LAST_PICKLIST_KEY, saved.id);
+        setSidebarRefreshKey(k => k + 1);
+        setAlertInfo(["Success", `Picklist "${saved.name}" saved for your team.`]);
+        router.replace(`/picklist?id=${encodeURIComponent(saved.id)}`);
+    };
+
+    const handleSave = () => {
+        if (!hasTableData) return;
+        if (picklist) {
+            saveNow().then(ok => { if (ok) setSidebarRefreshKey(k => k + 1); });
+        } else {
+            setModalMode('save');
+        }
+    };
+
+    const handleSaveAs = () => {
+        if (!hasTableData) return;
+        setModalMode('saveAs');
+    };
+
+    // ============================================
+    // Switching picklists
+    // ============================================
+    const confirmLeaveCurrent = async (): Promise<boolean> => {
+        if (picklist && (isDirty || saveStatus === 'conflict')) {
+            const ok = saveStatus !== 'conflict' && await saveNow();
+            if (!ok) return confirm("Your latest changes could not be saved. Discard them?");
+        }
+        if (!picklist && hasTableData) {
+            return confirm("Your current table has not been saved. Open another picklist and discard it?");
+        }
+        return true;
+    };
+
+    const handleLoadPicklist = async (id: string) => {
+        if (id === picklist?.id) return;
+        if (!(await confirmLeaveCurrent())) return;
+        safeStorage.remove(DRAFT_KEY);
+        router.push(`/picklist?id=${encodeURIComponent(id)}`);
+    };
+
+    const handlePicklistDeleted = (id: string) => {
+        if (id !== picklist?.id) return;
+        // Keep the table on screen as unsaved work.
+        setPicklist(null);
+        setLastSavedJson(null);
+        setSaveStatus('idle');
+        safeStorage.remove(LAST_PICKLIST_KEY);
+        router.replace('/picklist?new=true');
+        setAlertInfo(["Error", "This picklist was deleted. The table is now unsaved; save it again to keep it."]);
+    };
+
+    // ============================================
+    // Computed columns
+    // ============================================
+    const handleAddComputedColumn = (column: ComputedColumn) => {
+        const oldName = editingColumn?.name;
+        const isEditing = !!editingColumn;
+        const nameChanged = isEditing && oldName !== column.name;
+
+        const newColumns = isEditing
+            ? computedColumns.map(c => c.name === oldName ? column : c)
+            : [...computedColumns, column];
+        const newFields = isEditing
+            ? csvFields.map(f => f === oldName ? column.name : f)
+            : [...csvFields, column.name];
+
+        let data = csvData;
+        if (nameChanged) {
+            const oldKey = fieldKey(oldName!);
+            const newKey = fieldKey(column.name);
+            data = data.map(row => {
+                const { [oldKey]: oldValue, ...rest } = row;
+                return { ...rest, [newKey]: oldValue } as CSVRowData;
             });
-            return newRow;
+        }
+
+        setComputedColumns(newColumns);
+        setCSVFields(newFields);
+        setCSVData(applyComputedColumns(data, newColumns, newFields));
+        setEditingColumn(null);
+        if (nameChanged && sortOrder === oldName) setSortOrder(column.name);
+
+        setAlertInfo(["Success", isEditing
+            ? (nameChanged ? `Column renamed from "${oldName}" to "${column.name}".` : `Column "${column.name}" updated.`)
+            : `Column "${column.name}" added.`]);
+    };
+
+    const handleDeleteComputedColumn = (columnName: string) => {
+        const newColumns = computedColumns.filter(c => c.name !== columnName);
+        const newFields = csvFields.filter(f => f !== columnName);
+        const key = fieldKey(columnName);
+        const data = csvData.map(row => {
+            const { [key]: _removed, ...rest } = row;
+            return rest as CSVRowData;
         });
 
-        // Reapply remaining computed columns to base data
-        let dataWithComputedColumns = applyComputedColumns(baseData, updatedComputedColumns, baseFields);
+        setComputedColumns(newColumns);
+        setCSVFields(newFields);
+        setCSVData(applyComputedColumns(data, newColumns, newFields));
 
-        // Apply blacklist rules for any remaining blacklist columns
-        dataWithComputedColumns = applyBlacklistRules(dataWithComputedColumns, updatedComputedColumns);
-
-        const fieldsWithComputedColumns = getFieldsWithComputedColumns(baseFields, updatedComputedColumns);
-
-        // Update all state
-        setComputedColumns(updatedComputedColumns);
-        setCSVData(dataWithComputedColumns);
-        setCSVFields(fieldsWithComputedColumns);
-
-        // Update localStorage
-        try {
-            localStorage.setItem(COMPUTED_COLUMNS_KEY, JSON.stringify(updatedComputedColumns));
-        } catch (e) {
-            console.error('Failed to update computed columns in localStorage:', e);
-        }
-
-        // If we're sorting by the deleted column, reset to Picklist Order
         if (sortOrder === columnName) {
             setSortOrder('Picklist Order');
             setSortDirection('asc');
         }
-
-        setAlertInfo(["Success", `Deleted computed column "${columnName}"`]);
+        setAlertInfo(["Success", `Deleted column "${columnName}".`]);
     };
 
-    // Handle editing a computed column
     const handleEditComputedColumn = (columnName: string) => {
         const column = computedColumns.find(col => col.name === columnName);
         if (column) {
@@ -705,83 +402,129 @@ function PicklistPage() {
         }
     };
 
-    // Load a saved picklist from sidebar
-    const handleLoadPicklist = (picklist: any) => {
-        setCSVData(picklist.data);
-        setCSVFields(picklist.fields);
-        setSortOrder(picklist.sortOrder);
-        setSortDirection(picklist.sortDirection);
+    // ============================================
+    // CSV upload (new table) and update (refresh metrics)
+    // ============================================
+    const handleCSVUpload = async (file: File) => {
+        setUploadStatus('parsing');
+        setError(null);
+        try {
+            const { data, fields, skipped } = parseCSV(await file.text());
+            if (data.length === 0) throw new Error("No valid team rows found in the CSV file");
 
-        // Restore computed columns if they exist
-        if (picklist.computedColumns) {
-            setComputedColumns(picklist.computedColumns.map((col: any) => ({
-                name: col.name,
-                formula: col.formula,
-                type: col.type || 'numeric',
-                isBlacklist: col.isBlacklist || false
-            })));
+            setCSVData(data);
+            setCSVFields(fields);
+            setComputedColumns([]);
+            setPicklist(null);
+            setLastSavedJson(null);
+            setSaveStatus('idle');
+            setSortOrder("Picklist Order");
+            setSortDirection('asc');
+            setUploadStatus('ready');
+            if (skipped > 0) {
+                setAlertInfo(["Error", `${skipped} row(s) skipped (missing, invalid or duplicate team number).`]);
+            }
+            // Drop ?new / a stale ?id from the URL so a refresh restores this unsaved table.
+            router.replace('/picklist');
+            // Ask for a name right away so the picklist is stored in the database.
+            setModalMode('firstSave');
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Failed to parse CSV file");
+            setUploadStatus('error');
         }
-
-        // Store the current picklist ID and name for save functionality
-        setCurrentPicklistId(picklist.id);
-        setCurrentPicklistName(picklist.name);
-
-        setUploadStatus('ready');
-        setAlertInfo(["Success", `Loaded picklist "${picklist.name}"`]);
     };
 
-    // Refresh sidebar after save and update current picklist state
-    const handleSaveComplete = (name: string, id: string) => {
-        setCurrentPicklistName(name);
-        setCurrentPicklistId(id);
-        setIsSaveAsNew(false); // Reset the flag after save
-        setSidebarRefreshKey(prev => prev + 1);
+    const handleUpdateCSV = async (file: File) => {
+        setUploadStatus('parsing');
+        try {
+            const parsed = parseCSV(await file.text());
+            if (parsed.data.length === 0) throw new Error("No valid team rows found in the CSV file");
+
+            const computedKeys = new Set(computedColumns.map(c => fieldKey(c.name)));
+            const newRowsByTeam = new Map(parsed.data.map(r => [r.teamNumber, r]));
+            const metricFields = parsed.fields.filter(f => !STRUCTURAL_FIELDS.includes(f) && !computedKeys.has(fieldKey(f)));
+            const metricKeys = metricFields.map(fieldKey);
+
+            // Update existing teams: replace metric values, keep order, notes and computed columns.
+            const existingTeams = new Set<number>();
+            let updated = csvData.map(row => {
+                existingTeams.add(row.teamNumber);
+                const fresh = newRowsByTeam.get(row.teamNumber);
+                if (!fresh) return row;
+                const next: CSVRowData = { ...row };
+                for (const key of metricKeys) {
+                    if (fresh[key] === undefined) delete next[key];
+                    else next[key] = fresh[key];
+                }
+                return next;
+            });
+
+            // Teams that are new in this file go to the end of the picklist.
+            const maxOrder = updated.reduce((m, r) => r.picklistOrder !== BLACKLIST_ORDER ? Math.max(m, r.picklistOrder) : m, 0);
+            const addedRows = parsed.data
+                .filter(r => !existingTeams.has(r.teamNumber))
+                .map((r, i) => ({ ...r, picklistOrder: maxOrder + i + 1 }));
+            updated = [...updated, ...addedRows];
+
+            // Columns that are new in this file go after the existing CSV columns.
+            const computedNames = new Set(computedColumns.map(c => c.name));
+            const existingKeys = new Set(csvFields.map(fieldKey));
+            const addedFields = metricFields.filter(f => !existingKeys.has(fieldKey(f)));
+            const baseFields = csvFields.filter(f => !computedNames.has(f));
+            const newFields = [...baseFields, ...addedFields, ...csvFields.filter(f => computedNames.has(f))];
+
+            setCSVFields(newFields);
+            setCSVData(applyComputedColumns(updated, computedColumns, newFields));
+            setUploadStatus('ready');
+
+            const parts = ["Metrics updated; picklist order and notes kept."];
+            if (addedRows.length) parts.push(`${addedRows.length} new team(s) added.`);
+            if (addedFields.length) parts.push(`New column(s): ${addedFields.join(', ')}.`);
+            if (parsed.skipped) parts.push(`${parsed.skipped} row(s) skipped.`);
+            setAlertInfo(["Success", parts.join(' ')]);
+        } catch (err) {
+            setUploadStatus('ready');
+            setAlertInfo(["Error", err instanceof Error ? err.message : "Failed to update from CSV file"]);
+        }
     };
 
-    // Handle instant save for existing picklist
-    const handleInstantSave = () => {
-        if (!currentPicklistId || !currentPicklistName) {
-            // No current picklist, open modal
-            setIsSaveAsNew(false);
-            setModalStatus(true);
-            return;
-        }
+    const triggerFileUpload = () => {
+        (document.getElementById('csv-file-input') as HTMLInputElement | null)?.click();
+    };
 
-        // Save instantly using the existing ID
-        const result = savePicklistToStorage(
-            currentPicklistName,
-            csvData,
-            csvFields,
-            sortOrder,
-            sortDirection,
-            computedColumns,
-            currentPicklistId
-        );
-
-        if (result.success && result.id && result.name) {
-            setAlertInfo(["Success", "Picklist saved successfully!"]);
-            handleSaveComplete(result.name, result.id);
+    // ============================================
+    // Table callbacks
+    // ============================================
+    const handleColumnSort = (columnName: string) => {
+        if (sortOrder === columnName) {
+            setSortDirection(sortDirection === 'asc' ? 'desc' : 'asc');
         } else {
-            setAlertInfo(["Error", "Failed to save picklist."]);
+            setSortOrder(columnName);
+            setSortDirection(columnName === 'Picklist Order' ? 'asc' : 'desc');
         }
     };
 
-    // Handle save as new
-    const handleSaveAsNew = () => {
-        setIsSaveAsNew(true);
-        setModalStatus(true);
-    };
+    const saveStatusLabel = (() => {
+        if (!picklist) return null;
+        if (saveStatus === 'saving') return <span className="text-gray-400">Saving…</span>;
+        if (saveStatus === 'conflict') return null; // banner below
+        if (saveStatus === 'error') return (
+            <span className="text-red-400">
+                Save failed{saveError ? `: ${saveError}` : ''} <button className="underline" onClick={() => saveNow()}>Retry</button>
+            </span>
+        );
+        if (isDirty) return <span className="text-gray-400">Unsaved changes…</span>;
+        if (saveStatus === 'saved') return <span className="text-green-500">All changes saved</span>;
+        return null;
+    })();
 
     return (
         <div className="relative flex flex-col items-center justify-start md:justify-center w-screen max-h-screen h-auto md:h-screen overflow-y-hidden">
-            {alertMessage && <Alert color={alertType as "Error" | "Success"} message={alertMessage} />}
+            {alertMessage && <Alert key={alertId} color={alertType as "Error" | "Success"} message={alertMessage} />}
 
-            {/* Back to Home - Positioned at bottom left */}
+            {/* Back to Home (full navigation so the unsaved-changes warning can fire) */}
             <button
-                onClick={() => {
-                    console.log('Back home button clicked');
-                    window.location.href = '/';
-                }}
+                onClick={() => { window.location.href = '/'; }}
                 className="fixed bottom-6 left-6 z-[100] inline-flex items-center justify-center p-3 rounded-lg bg-slate-800/90 border border-green-600/30 text-gray-300 hover:text-white hover:border-green-500/50 hover:bg-slate-700/90 transition-all shadow-lg backdrop-blur-sm cursor-pointer"
                 title="Back to Home"
             >
@@ -790,37 +533,50 @@ function PicklistPage() {
 
             <SavedPicklistsSidebar
                 key={sidebarRefreshKey}
+                currentPicklistId={picklist?.id}
                 onLoad={handleLoadPicklist}
-                onSave={handleInstantSave}
-                onSaveAs={handleSaveAsNew}
+                onDeleted={handlePicklistDeleted}
+                onSave={handleSave}
+                onSaveAs={handleSaveAs}
             />
+
+            {saveStatus === 'conflict' && (
+                <div data-testid="conflict-banner" className="fixed top-16 left-1/2 -translate-x-1/2 z-[60] flex flex-col md:flex-row items-center gap-3 px-5 py-3 rounded-lg bg-amber-900/90 border border-amber-500 text-amber-100 text-sm shadow-xl">
+                    <span>A teammate saved this picklist after you opened it.</span>
+                    <div className="flex gap-2">
+                        <button className="px-3 py-1 rounded bg-slate-700 hover:bg-slate-600" onClick={() => resolveConflict('theirs')}>Load their version</button>
+                        <button className="px-3 py-1 rounded bg-amber-600 hover:bg-amber-500" onClick={() => resolveConflict('mine')}>Overwrite with mine</button>
+                    </div>
+                </div>
+            )}
 
             <div className="flex flex-col items-center justify-center gap-3 md:gap-4 md:flex-none md:grid md:grid-cols-5 w-4/5 md:w-11/12 h-2/5 md:h-[14%] -mt-1">
                 <div className="flex flex-col items-start justify-center w-full">
                     <h1 className={`${rethinkSans.className} text-[56px] md:text-7xl font-extrabold`} style={{ color: '#006400' }}>ThunderPick</h1>
                     <p className="text-sm md:text-base text-gray-400 mt-1">
-                        Picklist: <span className={currentPicklistName ? "text-green-400 font-semibold" : "text-gray-500"}>{currentPicklistName || "Unsaved"}</span>
+                        Picklist: <span data-testid="picklist-name" className={picklist ? "text-green-400 font-semibold" : "text-gray-500"}>{picklist?.name || "Unsaved"}</span>
+                        {!picklist && hasTableData && (
+                            <button className="ml-2 text-green-400 underline" onClick={() => setModalMode('save')}>Save to team</button>
+                        )}
                     </p>
+                    {saveStatusLabel && <p className="text-xs mt-0.5" data-testid="save-status">{saveStatusLabel}</p>}
                 </div>
                 <div className="flex flex-col items-center justify-center gap-2">
                     <button
                         onClick={triggerFileUpload}
-                        disabled={uploadStatus === 'parsing'}
+                        disabled={uploadStatus === 'parsing' || isLoading}
                         title={hasTableData
-                            ? "Upload new CSV to refresh base metric values. Your picklist order, computed columns, and manual edits are fully preserved."
+                            ? "Upload a new CSV to refresh metric values. Picklist order, notes and computed columns are kept; new teams and columns are added."
                             : "Upload a CSV file with team data to get started"
                         }
-                        className="flex items-center gap-2 px-4 py-2 text-white font-semibold rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                        style={{ backgroundColor: '#006400' }}
-                        onMouseEnter={(e) => !e.currentTarget.disabled && (e.currentTarget.style.backgroundColor = '#228B22')}
-                        onMouseLeave={(e) => e.currentTarget.style.backgroundColor = '#006400'}
+                        className="flex items-center gap-2 px-4 py-2 text-white font-semibold rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed bg-[#006400] enabled:hover:bg-[#228B22]"
                     >
                         <DocumentArrowUpIcon className="w-5 h-5" />
                         <span>{hasTableData ? 'Update Data' : 'Upload CSV'}</span>
                     </button>
                 </div>
                 <Summarizer
-                    bestPick={bestPick as any}
+                    bestPick={bestPick}
                     bestCoralBot={bestCoralBot}
                     bestAlgaeBot={bestAlgaeBot}
                 />
@@ -829,41 +585,35 @@ function PicklistPage() {
             <input
                 id="csv-file-input"
                 type="file"
-                accept=".csv"
+                accept=".csv,text/csv"
                 onChange={(e) => {
-                    console.log('[FILE INPUT] onChange fired');
                     const file = e.target.files?.[0];
-                    if (file) {
-                        console.log('[FILE INPUT] File selected:', file.name);
-                        // Route to appropriate handler based on whether data exists
-                        if (hasTableData) {
-                            handleUpdateCSV(e); // Pass event for update
-                        } else {
-                            handleCSVUpload(file); // Pass file for initial upload
-                            e.target.value = ''; // Reset for re-upload
-                        }
-                    }
+                    e.target.value = ''; // allow re-selecting the same file
+                    if (!file) return;
+                    if (hasTableData) handleUpdateCSV(file);
+                    else handleCSVUpload(file);
                 }}
                 style={{ display: 'none' }}
             />
 
             <div className="w-[95vw] md:w-11/12 h-[42%] md:h-[72%] mt-5 md:mt-6 ml-[5vw] md:ml-0">
-                {/* Single gate: show table only when data is ready */}
                 {!hasTableData ? (
                     <div className="flex flex-col items-center justify-center h-full border-2 border-dashed border-gray-600 rounded-xl bg-slate-800/30">
                         <DocumentArrowUpIcon className="w-24 h-24 text-gray-500 mb-6" />
                         <h2 className="text-2xl font-bold text-white mb-2">
-                            {uploadStatus === 'parsing' ? 'Parsing CSV...' : 'No Data Loaded'}
+                            {isLoading || !isReady ? 'Loading picklist…' : uploadStatus === 'parsing' ? 'Parsing CSV...' : 'No Data Loaded'}
                         </h2>
-                        <p className="text-gray-400 mb-6">
-                            {uploadStatus === 'parsing' ? 'Please wait...' : 'Upload a CSV file to get started'}
-                        </p>
+                        {!isLoading && isReady && (
+                            <p className="text-gray-400 mb-6">
+                                {uploadStatus === 'parsing' ? 'Please wait...' : 'Upload a CSV file to get started'}
+                            </p>
+                        )}
                         {uploadStatus === 'error' && error && (
                             <div className="mb-4 px-4 py-2 bg-red-500/20 border border-red-500/50 rounded-lg text-red-300 text-sm max-w-md text-center">
                                 {error}
                             </div>
                         )}
-                        {uploadStatus !== 'parsing' && (
+                        {uploadStatus !== 'parsing' && !isLoading && isReady && (
                             <button
                                 onClick={triggerFileUpload}
                                 className="px-6 py-3 bg-green-600 hover:bg-green-700 text-white font-semibold rounded-lg transition-colors cursor-pointer"
@@ -874,59 +624,58 @@ function PicklistPage() {
                     </div>
                 ) : (
                     <Table
+                        key={picklist?.id ?? 'unsaved'}
                         data={csvData}
                         fields={csvFields}
                         sortOrder={sortOrder}
                         sortDirection={sortDirection}
-                        isStatic={false}
-                        timesSaved={0}
-                        setAlertInfo={setAlertInfo}
-                        setBestPick={setBestPick as any}
+                        setBestPick={setBestPick}
                         setBestCoralBot={setBestCoralBot}
                         setBestAlgaeBot={setBestAlgaeBot}
-                        isCSVMode={true}
-                        onDataChange={handleDataChange}
+                        onDataChange={setCSVData}
                         onColumnSort={handleColumnSort}
                         computedColumns={computedColumns}
                         onDeleteComputedColumn={handleDeleteComputedColumn}
                         onEditComputedColumn={handleEditComputedColumn}
-                        onAddColumn={() => setComputedColumnModalOpen(true)}
+                        onAddColumn={() => { setEditingColumn(null); setComputedColumnModalOpen(true); }}
                     />
                 )}
             </div>
-            <div className={isModalOpen ? '' : 'hidden'}>
+
+            {modalMode && (
                 <SaveModal
-                    data={csvData as any}
-                    fields={csvFields}
-                    sortOrder={sortOrder}
-                    sortDirection={sortDirection}
-                    computedColumns={computedColumns}
-                    currentPicklistName={currentPicklistName}
-                    currentPicklistId={isSaveAsNew ? null : currentPicklistId}
-                    isSaveAsNew={isSaveAsNew}
-                    setModalStatus={(status) => {
-                        setModalStatus(status);
-                        if (!status) setIsSaveAsNew(false); // Reset flag when modal closes
-                    }}
-                    setAlertInfo={setAlertInfo}
-                    onSaveComplete={handleSaveComplete}
+                    title={modalMode === 'saveAs' ? 'Save As New' : modalMode === 'firstSave' ? 'Name Your Picklist' : modalMode === 'deleted' ? 'Picklist Was Deleted' : 'Save Picklist'}
+                    initialName={modalMode === 'saveAs' && picklist ? `${picklist.name} (copy)` : modalMode === 'deleted' ? deletedName : ''}
+                    onClose={() => setModalMode(null)}
+                    onSubmit={handleCreate}
                 />
-            </div>
-            <div className={isComputedColumnModalOpen ? '' : 'hidden'}>
+            )}
+
+            {isComputedColumnModalOpen && (
                 <ComputedColumnModal
                     existingFields={csvFields}
+                    computedColumns={computedColumns}
                     setModalStatus={(status) => {
                         setComputedColumnModalOpen(status);
-                        if (!status) {
-                            setEditingColumn(null); // Clear editing state when modal closes
-                        }
+                        if (!status) setEditingColumn(null);
                     }}
                     onAdd={handleAddComputedColumn}
                     editingColumn={editingColumn}
                 />
-            </div>
+            )}
         </div>
     );
+}
+
+function toInput(
+    name: string,
+    data: CSVRowData[],
+    fields: string[],
+    sortOrder: string,
+    sortDirection: SortDirection,
+    computedColumns: ComputedColumn[]
+): PicklistInput {
+    return { name, data, fields, sortOrder, sortDirection, computedColumns };
 }
 
 export default function Page() {

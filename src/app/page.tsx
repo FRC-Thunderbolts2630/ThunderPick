@@ -4,62 +4,28 @@ import { useRouter } from 'next/navigation';
 import { useState, useEffect } from 'react';
 import { DocumentArrowUpIcon, PlayIcon, ClockIcon, CalculatorIcon, ArrowsUpDownIcon } from '@heroicons/react/24/outline';
 import { rethinkSans } from '@/app/ui/fonts';
-
-const SAVED_PICKLISTS_KEY = 'thunderpick_saved_picklists';
-
-interface SavedPicklist {
-  id: string;
-  name: string;
-  timestamp: number;
-  data: any[];
-  fields: string[];
-  sortOrder: string;
-  sortDirection: 'asc' | 'desc';
-  computedColumns?: any[];
-}
+import { PicklistSummary } from '@/app/lib/types';
+import { listPicklists } from '@/app/lib/picklist-api';
 
 export default function Home() {
   const router = useRouter();
-  const [recentPicklists, setRecentPicklists] = useState<SavedPicklist[]>([]);
+  const [recentPicklists, setRecentPicklists] = useState<PicklistSummary[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [showAllPicklists, setShowAllPicklists] = useState(false);
 
-  // Load recent picklists from localStorage
+  // Load picklists from the database (already sorted most recent first)
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const savedPicklistsStr = localStorage.getItem(SAVED_PICKLISTS_KEY);
-        if (savedPicklistsStr) {
-          const savedPicklists = JSON.parse(savedPicklistsStr);
-          if (Array.isArray(savedPicklists)) {
-            // Sort by timestamp (most recent first) and take top 5
-            const sorted = savedPicklists
-              .sort((a: SavedPicklist, b: SavedPicklist) => b.timestamp - a.timestamp)
-              .slice(0, 5);
-            setRecentPicklists(sorted);
-          }
-        }
-      } catch (e) {
-        console.error('Failed to load saved picklists:', e);
-      }
-    }
+    listPicklists()
+      .then(setRecentPicklists)
+      .catch((e) => setLoadError(e instanceof Error ? e.message : 'Failed to load picklists.'));
   }, []);
 
-  // Handle loading an existing picklist
-  const handleLoadPicklist = (picklist: SavedPicklist) => {
-    try {
-      // Store selected picklist for transfer to picklist page
-      localStorage.setItem('thunderpick_pending_load', JSON.stringify(picklist));
-
-      // Navigate to picklist page with load source
-      router.push('/picklist?source=load');
-    } catch (err) {
-      console.error('Failed to load picklist:', err);
-      alert('Failed to load picklist');
-    }
+  const handleLoadPicklist = (picklist: PicklistSummary) => {
+    router.push(`/picklist?id=${encodeURIComponent(picklist.id)}`);
   };
 
   // Format timestamp to readable date
-  const formatDate = (timestamp: number) => {
+  const formatDate = (timestamp: string) => {
     const date = new Date(timestamp);
     const now = new Date();
     const diffMs = now.getTime() - date.getTime();
@@ -110,6 +76,10 @@ export default function Home() {
           <p className="text-sm text-gray-400 mt-3">Upload CSV data or build your picklist from scratch</p>
         </div>
 
+        {loadError && (
+          <p className="text-center text-red-400 mb-8">Could not load saved picklists: {loadError}</p>
+        )}
+
         {/* Recent Picklists Section */}
         {recentPicklists.length > 0 && (
           <div className="bg-slate-800/50 border-2 border-green-600/30 rounded-xl p-8 mb-16 max-w-3xl mx-auto">
@@ -126,10 +96,10 @@ export default function Home() {
                 >
                   <div className="flex justify-between items-start mb-2">
                     <h3 className="font-semibold text-lg text-green-400">{picklist.name}</h3>
-                    <span className="text-xs text-gray-500">{formatDate(picklist.timestamp)}</span>
+                    <span className="text-xs text-gray-500">{formatDate(picklist.updatedAt)}</span>
                   </div>
                   <p className="text-sm text-gray-400">
-                    {picklist.data.length} teams • {picklist.fields.length - 2} metrics
+                    {picklist.teamCount} teams • {picklist.metricCount} metrics
                   </p>
                 </div>
               ))}

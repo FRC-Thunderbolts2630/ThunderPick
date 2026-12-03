@@ -4,21 +4,21 @@ import { useState, FormEvent, useEffect } from 'react';
 import { rethinkSans } from "@/app/ui/fonts";
 import { XMarkIcon } from "@heroicons/react/24/outline";
 import { PlusIcon } from "@heroicons/react/24/solid";
+import { ComputedColumn } from "@/app/lib/types";
+import { fieldKey } from "@/app/lib/csv-parser";
+import { formulaFieldsFor, validateFormula } from "@/app/lib/formula";
 
-export interface ComputedColumn {
-    name: string;
-    formula: string;
-    type: 'numeric' | 'boolean' | 'text';
-    isBlacklist?: boolean; // For boolean columns: auto-blacklist teams matching the condition
-}
+export type { ComputedColumn };
 
 export default function ComputedColumnModal({
     existingFields,
+    computedColumns = [],
     setModalStatus,
     onAdd,
     editingColumn
 }: {
     existingFields: string[];
+    computedColumns?: ComputedColumn[];
     setModalStatus: (state: boolean) => void;
     onAdd: (column: ComputedColumn) => void;
     editingColumn?: ComputedColumn | null;
@@ -71,14 +71,13 @@ export default function ComputedColumnModal({
             return;
         }
 
-        // Check for duplicate column names (excluding the original name if editing)
+        // Check for duplicate column names (excluding the original name if editing).
+        // Names are compared by storage key, so "Auto EPA" and "AutoEPA" collide.
         const trimmedName = columnName.trim();
-        const isDuplicate = existingFields.some(field => {
-            // If editing, allow keeping the same name
-            if (isEditMode && field === editingColumn?.name) {
-                return false;
-            }
-            return field.toLowerCase() === trimmedName.toLowerCase();
+        const newKey = fieldKey(trimmedName).toLowerCase();
+        const isDuplicate = ['picklistorder', 'teamnumber', 'team'].includes(newKey) || existingFields.some(field => {
+            if (isEditMode && field === editingColumn?.name) return false;
+            return fieldKey(field).toLowerCase() === newKey;
         });
 
         if (isDuplicate) {
@@ -108,7 +107,7 @@ export default function ComputedColumnModal({
         }
 
         // Validate that referenced columns exist
-        const validationError = validateFormula(formula, existingFields);
+        const validationError = validateFormula(formula, columnType, numericFields);
         if (validationError) {
             setError(validationError);
             return;
@@ -127,67 +126,11 @@ export default function ComputedColumnModal({
         setModalStatus(false);
     };
 
-    const validateFormula = (formula: string, availableFields: string[]): string | null => {
-        // Simple approach: try to evaluate a test expression
-        // Replace each column name with a test number
-        let testExpression = formula;
-
-        // Sort fields by length (longest first) to avoid partial matches
-        const sortedFields = [...availableFields]
-            .filter(f => !['Picklist Order', 'Team', 'Rank'].includes(f))
-            .sort((a, b) => b.length - a.length);
-
-        let foundColumns = 0;
-
-        // Replace each column name with a test value
-        for (const field of sortedFields) {
-            // Create a regex that matches the field name (case insensitive)
-            const escapedField = field.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            const regex = new RegExp('\\b' + escapedField + '\\b', 'gi');
-
-            const matches = testExpression.match(regex);
-            if (matches) {
-                foundColumns += matches.length;
-                testExpression = testExpression.replace(regex, '1');
-            }
-        }
-
-        // Ensure at least one column is referenced
-        if (foundColumns === 0) {
-            return `Formula must reference at least one column. Available columns: ${sortedFields.join(', ')}`;
-        }
-
-        // Try to evaluate the test expression
-        try {
-            const result = Function('"use strict"; return (' + testExpression + ')')();
-
-            // For numeric type, require numeric result
-            if (columnType === 'numeric') {
-                if (typeof result !== 'number' || isNaN(result) || !isFinite(result)) {
-                    return `Invalid formula. Check operators and parentheses.`;
-                }
-            }
-            // For boolean type, require boolean result
-            else if (columnType === 'boolean') {
-                if (typeof result !== 'boolean') {
-                    return `Invalid condition. Must evaluate to true/false. Use comparison operators: >, <, >=, <=, ==, !=`;
-                }
-            }
-        } catch (e) {
-            const operators = columnType === 'numeric' ? '+, -, *, /' : '>, <, >=, <=, ==, !=, &&, ||';
-            return `Invalid ${columnType === 'numeric' ? 'formula' : 'condition'} syntax. Check column names, operators (${operators}), and parentheses. Available columns: ${sortedFields.join(', ')}`;
-        }
-
-        return null;
-    };
-
-    // Get numeric fields only (exclude Picklist Order, Team, Rank)
-    const numericFields = existingFields.filter(f =>
-        !['Picklist Order', 'Team', 'Rank'].includes(f)
-    );
+    // Columns this formula may reference: CSV columns and earlier non-text computed columns.
+    const numericFields = formulaFieldsFor(existingFields, computedColumns, editingColumn?.name);
 
     return (
-        <div className="absolute inset-0 flex items-center justify-center backdrop-blur-[6px] z-50">
+        <div className="fixed inset-0 flex items-center justify-center backdrop-blur-[6px] z-50">
             <div className="relative flex flex-col items-center justify-center w-5/6 md:w-2/5 h-auto py-8 bg-slate-800/80 md:bg-slate-800/75 backdrop-blur-[60px] md:backdrop-blur-2xl rounded-xl border-2 border-green-600/50 gap-4">
                 <div className="w-5/6">
                     <h1 className={`${rethinkSans.className} antialiased font-extrabold text-2xl md:text-3xl`} style={{ color: '#228B22', textShadow: '0 2px 4px rgba(0, 0, 0, 0.3)' }}>
@@ -306,8 +249,8 @@ export default function ComputedColumnModal({
                                 />
                                 <p className="text-xs text-gray-400 mt-1">
                                     {columnType === 'numeric'
-                                        ? 'Use column names and operators: + - * / ^ ( )  •  Example: EPA ^ 2 or Score ^ 0.5'
-                                        : 'Use column names and operators: > < >= <= == != && ||'}
+                                        ? 'Use column names and operators: + - * / ^ ( ) and Math.min/max/abs/round/sqrt  •  Example: EPA ^ 2 or Score ^ 0.5'
+                                        : 'Use column names and operators: > < >= <= == != && || !'}
                                 </p>
                             </div>
 

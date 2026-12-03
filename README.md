@@ -26,6 +26,15 @@ Here's a picture of the picklist page:
 <br>
 <img width="600" alt="Screenshot of the picklist page" src="https://github.com/user-attachments/assets/dc97b141-ab40-4ba9-9b2c-6373aff17fab">
 
+## Setup (Supabase)
+Picklists are saved in a shared Supabase database, so the whole team sees the same picklists on any device.
+
+1. In the Supabase dashboard, open **SQL Editor**, paste the contents of [`supabase/schema.sql`](supabase/schema.sql) and run it.
+2. Copy `.env.example` to `.env.local` and fill in `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` (Project Settings → API). Add the same two variables in Vercel (Project → Settings → Environment Variables).
+3. `pnpm install && pnpm dev`
+
+The service-role key is only used by the Next.js API routes (`src/app/api/picklists`) and is never sent to the browser. Row Level Security is enabled with no policies, so the public anon key cannot read or write the table.
+
 ## Bugs and Features
 If you ever come across any bugs in the website, please feel free to open an issue and ideally attach a picture of what the bug is or explain the bug in detail so I can fix it quickly.
 Similarly, if you would ever like a new feature to be added, make sure to open an issue so I can add the feature accordingly.

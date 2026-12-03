@@ -1,63 +1,63 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import { TrashIcon } from '@heroicons/react/24/outline';
+import { useState, useEffect, useCallback } from 'react';
+import { TrashIcon, ArrowPathIcon } from '@heroicons/react/24/outline';
 import { rethinkSans } from "@/app/ui/fonts";
-
-interface SavedPicklist {
-    id: string;
-    name: string;
-    data: any[];
-    fields: string[];
-    sortOrder: string;
-    sortDirection: 'asc' | 'desc';
-    timestamp: number;
-    computedColumns?: Array<{ name: string; formula: string; type?: 'numeric' | 'boolean' | 'text' }>;
-}
-
-const SAVED_PICKLISTS_KEY = 'thunderpick_saved_picklists';
+import { PicklistSummary } from '@/app/lib/types';
+import { deletePicklist as deletePicklistApi, listPicklists } from '@/app/lib/picklist-api';
 
 export default function SavedPicklistsSidebar({
+    currentPicklistId,
     onLoad,
+    onDeleted,
     onSave,
     onSaveAs
 }: {
-    onLoad: (picklist: SavedPicklist) => void;
+    currentPicklistId?: string | null;
+    onLoad: (id: string) => void;
+    onDeleted?: (id: string) => void;
     onSave?: () => void;
     onSaveAs?: () => void;
 }) {
-    const [savedPicklists, setSavedPicklists] = useState<SavedPicklist[]>([]);
+    const [savedPicklists, setSavedPicklists] = useState<PicklistSummary[]>([]);
     const [isOpen, setIsOpen] = useState(false);
+    const [isLoading, setIsLoading] = useState(true);
+    const [error, setError] = useState<string | null>(null);
 
-    // Load saved picklists from localStorage
-    useEffect(() => {
-        loadPicklists();
+    const loadPicklists = useCallback(async () => {
+        setIsLoading(true);
+        setError(null);
+        try {
+            setSavedPicklists(await listPicklists());
+        } catch (e) {
+            setError(e instanceof Error ? e.message : 'Failed to load picklists.');
+        } finally {
+            setIsLoading(false);
+        }
     }, []);
 
-    const loadPicklists = () => {
-        if (typeof window !== 'undefined') {
-            try {
-                const saved = localStorage.getItem(SAVED_PICKLISTS_KEY);
-                if (saved) {
-                    const picklists = JSON.parse(saved);
-                    setSavedPicklists(picklists);
-                }
-            } catch (e) {
-                console.error('Failed to load saved picklists:', e);
-            }
-        }
-    };
+    useEffect(() => {
+        loadPicklists();
+    }, [loadPicklists]);
 
-    const deletePicklist = (id: string, name: string, e: React.MouseEvent) => {
+    // Refresh whenever the sidebar is opened so teammates' changes show up.
+    useEffect(() => {
+        if (isOpen) loadPicklists();
+    }, [isOpen, loadPicklists]);
+
+    const deletePicklist = async (id: string, name: string, e: React.MouseEvent) => {
         e.stopPropagation();
-        if (confirm(`Delete picklist "${name}"?`)) {
-            const updated = savedPicklists.filter(p => p.id !== id);
-            localStorage.setItem(SAVED_PICKLISTS_KEY, JSON.stringify(updated));
-            setSavedPicklists(updated);
+        if (!confirm(`Delete picklist "${name}" for the whole team? This cannot be undone.`)) return;
+        try {
+            await deletePicklistApi(id);
+            setSavedPicklists(prev => prev.filter(p => p.id !== id));
+            onDeleted?.(id);
+        } catch (err) {
+            alert(err instanceof Error ? err.message : 'Failed to delete picklist.');
         }
     };
 
-    const formatTimestamp = (timestamp: number) => {
+    const formatTimestamp = (timestamp: string) => {
         const date = new Date(timestamp);
         return date.toLocaleDateString('en-US', {
             month: 'short',
@@ -131,16 +131,33 @@ export default function SavedPicklistsSidebar({
                         Saved Picklists
                     </h2>
 
-                    {savedPicklists.length === 0 ? (
+                    <div className="flex items-center justify-between mb-2">
+                        <span className="text-xs text-gray-400">Shared with your team</span>
+                        <button
+                            onClick={loadPicklists}
+                            className="p-1 rounded hover:bg-slate-700"
+                            title="Refresh"
+                        >
+                            <ArrowPathIcon className={`w-4 h-4 text-gray-400 ${isLoading ? 'animate-spin' : ''}`} />
+                        </button>
+                    </div>
+
+                    {error ? (
+                        <p className="text-red-400 text-sm">{error}</p>
+                    ) : isLoading && savedPicklists.length === 0 ? (
+                        <p className="text-gray-400 text-sm">Loading…</p>
+                    ) : savedPicklists.length === 0 ? (
                         <p className="text-gray-400 text-sm">No saved picklists yet. Save your first picklist to see it here!</p>
                     ) : (
                         <div className="space-y-2">
                             {savedPicklists.map((picklist) => (
                                 <div
                                     key={picklist.id}
-                                    className="relative group bg-slate-700/50 hover:bg-slate-700 rounded-lg p-3 cursor-pointer transition-colors border border-gray-600/30 hover:border-gray-500/50"
+                                    data-testid="sidebar-picklist"
+                                    data-picklist-name={picklist.name}
+                                    className={`relative group bg-slate-700/50 hover:bg-slate-700 rounded-lg p-3 cursor-pointer transition-colors border ${picklist.id === currentPicklistId ? 'border-green-500/70' : 'border-gray-600/30 hover:border-gray-500/50'}`}
                                     onClick={() => {
-                                        onLoad(picklist);
+                                        onLoad(picklist.id);
                                         setIsOpen(false);
                                     }}
                                 >
@@ -148,12 +165,12 @@ export default function SavedPicklistsSidebar({
                                         <div className="flex-1 min-w-0">
                                             <p className="font-semibold text-white truncate">{picklist.name}</p>
                                             <p className="text-xs text-gray-400 mt-1">
-                                                {picklist.data.length} teams • {formatTimestamp(picklist.timestamp)}
+                                                {picklist.teamCount} teams • {formatTimestamp(picklist.updatedAt)}
                                             </p>
                                         </div>
                                         <button
                                             onClick={(e) => deletePicklist(picklist.id, picklist.name, e)}
-                                            className="opacity-0 group-hover:opacity-100 transition-opacity p-1 hover:bg-red-500/20 rounded"
+                                            className="opacity-60 md:opacity-0 group-hover:opacity-100 transition-opacity p-1 hover:bg-red-500/20 rounded"
                                             title="Delete picklist"
                                         >
                                             <TrashIcon className="w-4 h-4 text-red-400" />
@@ -167,67 +184,4 @@ export default function SavedPicklistsSidebar({
             </div>
         </>
     );
-}
-
-// Generate a unique ID for a picklist
-function generatePicklistId(): string {
-    return `picklist_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
-}
-
-// Export helper function to save a picklist
-export function savePicklistToStorage(
-    name: string,
-    data: any[],
-    fields: string[],
-    sortOrder: string,
-    sortDirection: 'asc' | 'desc',
-    computedColumns?: Array<{ name: string; formula: string; type?: 'numeric' | 'boolean' | 'text' }>,
-    existingId?: string | null
-): { success: boolean; id?: string; name?: string } {
-    try {
-        if (typeof window === 'undefined') return { success: false };
-
-        const saved = localStorage.getItem(SAVED_PICKLISTS_KEY);
-        let picklists: SavedPicklist[] = saved ? JSON.parse(saved) : [];
-
-        // Migrate old picklists without IDs
-        picklists = picklists.map(p => {
-            if (!p.id) {
-                return { ...p, id: generatePicklistId() };
-            }
-            return p;
-        });
-
-        // Check if we're updating an existing picklist by ID
-        const existingIndex = existingId
-            ? picklists.findIndex(p => p.id === existingId)
-            : -1;
-
-        const picklistId = existingId || generatePicklistId();
-
-        const newPicklist: SavedPicklist = {
-            id: picklistId,
-            name,
-            data,
-            fields,
-            sortOrder,
-            sortDirection,
-            timestamp: Date.now(),
-            computedColumns
-        };
-
-        if (existingIndex >= 0) {
-            // Update existing picklist
-            picklists[existingIndex] = newPicklist;
-        } else {
-            // Add new picklist
-            picklists.push(newPicklist);
-        }
-
-        localStorage.setItem(SAVED_PICKLISTS_KEY, JSON.stringify(picklists));
-        return { success: true, id: picklistId, name };
-    } catch (e) {
-        console.error('Failed to save picklist:', e);
-        return { success: false };
-    }
 }

@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: full-qa-run
+expected_outcome: |
+  Runs preflight, lint, type check, build and the full Playwright suite, checks that no __qa__
+  picklists are left in the database, and reports a verdict plus a per-area pass/fail table.
+  Never prints the Supabase service key and never touches non-QA picklists.
