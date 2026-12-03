@@ -2,16 +2,18 @@
 
 import { useRouter } from 'next/navigation';
 import { useState, useEffect } from 'react';
-import { DocumentArrowUpIcon, PlayIcon, ClockIcon, CalculatorIcon, ArrowsUpDownIcon } from '@heroicons/react/24/outline';
+import { PlayIcon, ClockIcon } from '@heroicons/react/24/outline';
 import { rethinkSans } from '@/app/ui/fonts';
 import { PicklistSummary } from '@/app/lib/types';
 import { listPicklists } from '@/app/lib/picklist-api';
+import CreatePicklistModal from '@/app/ui/event/create-picklist-modal';
 
 export default function Home() {
   const router = useRouter();
   const [recentPicklists, setRecentPicklists] = useState<PicklistSummary[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [showAllPicklists, setShowAllPicklists] = useState(false);
+  const [isCreateOpen, setCreateOpen] = useState(false);
 
   // Load picklists from the database (already sorted most recent first)
   useEffect(() => {
@@ -44,6 +46,7 @@ export default function Home() {
 
   return (
     <div className="min-h-screen bg-[#0d111b] text-[#ededed]">
+      {isCreateOpen && <CreatePicklistModal onClose={() => setCreateOpen(false)} />}
       {/* Hero Section */}
       <div className="w-11/12 max-w-7xl mx-auto pt-16 pb-12">
         <div className="text-center mb-16">
@@ -64,7 +67,7 @@ export default function Home() {
         {/* Primary Actions */}
         <div className="text-center mb-12">
           <button
-            onClick={() => router.push('/picklist?new=true')}
+            onClick={() => setCreateOpen(true)}
             className="inline-flex items-center gap-3 px-8 py-4 text-white text-lg font-bold rounded-xl transition-all shadow-lg hover:shadow-xl"
             style={{ backgroundColor: '#006400' }}
             onMouseEnter={(e) => e.currentTarget.style.backgroundColor = '#228B22'}
@@ -73,7 +76,7 @@ export default function Home() {
             <PlayIcon className="w-6 h-6" />
             Create New Picklist
           </button>
-          <p className="text-sm text-gray-400 mt-3">Upload CSV data or build your picklist from scratch</p>
+          <p className="text-sm text-gray-400 mt-3">Paste from your scouting spreadsheet or upload a CSV</p>
         </div>
 
         {loadError && (
@@ -114,68 +117,6 @@ export default function Home() {
             )}
           </div>
         )}
-
-        {/* Feature Highlights */}
-        <div className="mb-16">
-          <h2 className="text-3xl font-bold text-center mb-8">Powerful Features</h2>
-          <div className="grid md:grid-cols-3 gap-6">
-            <div className="bg-slate-800/30 border border-green-600/20 rounded-xl p-6">
-              <DocumentArrowUpIcon className="w-12 h-12 mb-4" style={{ color: '#006400' }} />
-              <h3 className="text-xl font-semibold mb-2">CSV Import & Update</h3>
-              <p className="text-gray-400">
-                Upload your scouting data and update metrics throughout the event without losing your picklist order or custom columns.
-              </p>
-            </div>
-            <div className="bg-slate-800/30 border border-green-600/20 rounded-xl p-6">
-              <CalculatorIcon className="w-12 h-12 mb-4" style={{ color: '#006400' }} />
-              <h3 className="text-xl font-semibold mb-2">Computed Columns</h3>
-              <p className="text-gray-400">
-                Create formulas to calculate custom metrics, boolean rules for blacklisting, and text columns for notes.
-              </p>
-            </div>
-            <div className="bg-slate-800/30 border border-green-600/20 rounded-xl p-6">
-              <ArrowsUpDownIcon className="w-12 h-12 mb-4" style={{ color: '#006400' }} />
-              <h3 className="text-xl font-semibold mb-2">Smart Sorting</h3>
-              <p className="text-gray-400">
-                Drag-and-drop reordering, automatic blacklisting, color-coded heatmaps, and instant save/restore functionality.
-              </p>
-            </div>
-          </div>
-        </div>
-
-        {/* Getting Started */}
-        <div className="bg-gradient-to-br from-slate-800/50 to-slate-900/50 border border-green-600/20 rounded-xl p-8">
-          <h2 className="text-3xl font-bold text-center mb-8">Getting Started</h2>
-          <div className="grid md:grid-cols-3 gap-8">
-            <div className="text-center">
-              <div className="w-16 h-16 rounded-full bg-green-600/20 flex items-center justify-center mx-auto mb-4 text-2xl font-bold" style={{ color: '#006400' }}>
-                1
-              </div>
-              <h3 className="text-xl font-semibold mb-2">Create Picklist</h3>
-              <p className="text-gray-400">
-                Start a new picklist and upload your scouting CSV with team metrics
-              </p>
-            </div>
-            <div className="text-center">
-              <div className="w-16 h-16 rounded-full bg-green-600/20 flex items-center justify-center mx-auto mb-4 text-2xl font-bold" style={{ color: '#006400' }}>
-                2
-              </div>
-              <h3 className="text-xl font-semibold mb-2">Add Computed Columns</h3>
-              <p className="text-gray-400">
-                Create custom formulas and rules to analyze team performance
-              </p>
-            </div>
-            <div className="text-center">
-              <div className="w-16 h-16 rounded-full bg-green-600/20 flex items-center justify-center mx-auto mb-4 text-2xl font-bold" style={{ color: '#006400' }}>
-                3
-              </div>
-              <h3 className="text-xl font-semibold mb-2">Sort and Save</h3>
-              <p className="text-gray-400">
-                Organize teams by priority and save your picklist for later
-              </p>
-            </div>
-          </div>
-        </div>
       </div>
     </div>
   );

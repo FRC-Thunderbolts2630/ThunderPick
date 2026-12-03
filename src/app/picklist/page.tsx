@@ -11,7 +11,9 @@ import SaveModal from "@/app/ui/event/save-modal";
 import Alert from "@/app/ui/alert";
 import SavedPicklistsSidebar from "@/app/ui/event/saved-picklists-sidebar";
 import ComputedColumnModal from "@/app/ui/event/computed-column-modal";
-import { fieldKey, parseCSV, STRUCTURAL_FIELDS } from "@/app/lib/csv-parser";
+import { fieldKey, ParsedCSV, STRUCTURAL_FIELDS } from "@/app/lib/csv-parser";
+import CreatePicklistModal from "@/app/ui/event/create-picklist-modal";
+import UpdateDataModal from "@/app/ui/event/update-data-modal";
 import { applyComputedColumns } from "@/app/lib/formula";
 import { createPicklist, getPicklist, PicklistApiError, updatePicklist } from "@/app/lib/picklist-api";
 
@@ -24,7 +26,7 @@ const AUTOSAVE_DELAY_MS = 1500;
 
 type PicklistMeta = { id: string; name: string; version: number };
 type SaveStatus = 'idle' | 'saving' | 'saved' | 'error' | 'conflict';
-type ModalMode = null | 'save' | 'saveAs' | 'firstSave' | 'deleted';
+type ModalMode = null | 'save' | 'saveAs' | 'deleted';
 
 const safeStorage = {
     get(key: string): string | null {
@@ -52,8 +54,8 @@ function PicklistPage() {
     const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
 
     // Upload / loading
-    const [uploadStatus, setUploadStatus] = useState<'idle' | 'parsing' | 'ready' | 'error'>('idle');
-    const [error, setError] = useState<string | null>(null);
+    const [isUpdateOpen, setUpdateOpen] = useState(false);
+    const [isCreateOpen, setCreateOpen] = useState(false);
     const [isLoading, setIsLoading] = useState(false);
     const [isReady, setIsReady] = useState(false);
 
@@ -71,8 +73,8 @@ function PicklistPage() {
     const [isComputedColumnModalOpen, setComputedColumnModalOpen] = useState(false);
     const [editingColumn, setEditingColumn] = useState<ComputedColumn | null>(null);
     const [bestPick, setBestPick] = useState<CSVRowData>({ teamNumber: 0, picklistOrder: 0 });
-    const [bestCoralBot, setBestCoralBot] = useState(0);
-    const [bestAlgaeBot, setBestAlgaeBot] = useState(0);
+    const [bestAutoBot, setBestAutoBot] = useState(0);
+    const [bestReliableBot, setBestReliableBot] = useState(0);
 
     const setAlertInfo = useCallback(([type, message]: [string, string]) => {
         setAlert([type, message, Date.now()]);
@@ -93,7 +95,6 @@ function PicklistPage() {
         setLastSavedJson(JSON.stringify(toInput(p.name, p.data, p.fields, p.sortOrder || "Picklist Order", p.sortDirection || 'asc', p.computedColumns ?? [])));
         setSaveStatus('idle');
         setSaveError(null);
-        setUploadStatus('ready');
         safeStorage.set(LAST_PICKLIST_KEY, p.id);
     }, []);
 
@@ -156,8 +157,7 @@ function PicklistPage() {
                     setComputedColumns(draft.computedColumns ?? []);
                     setSortOrder(draft.sortOrder || "Picklist Order");
                     setSortDirection(draft.sortDirection || 'asc');
-                    setUploadStatus('ready');
-                    setIsReady(true);
+                                setIsReady(true);
                     return;
                 }
             }
@@ -238,7 +238,7 @@ function PicklistPage() {
                 setSaveStatus('idle');
                 setSaveError(null);
                 safeStorage.remove(LAST_PICKLIST_KEY);
-                router.replace('/picklist?new=true');
+                router.replace('/picklist'); // no ?new, so a reload restores the kept table
                 setDeletedName(meta.name);
                 setModalMode('deleted');
                 setAlertInfo(["Error", "This picklist was deleted by a teammate. Your table is kept; save it as a new picklist."]);
@@ -334,7 +334,7 @@ function PicklistPage() {
         setLastSavedJson(null);
         setSaveStatus('idle');
         safeStorage.remove(LAST_PICKLIST_KEY);
-        router.replace('/picklist?new=true');
+        router.replace('/picklist'); // no ?new, so a reload restores the kept table
         setAlertInfo(["Error", "This picklist was deleted. The table is now unsaved; save it again to keep it."]);
     };
 
@@ -403,93 +403,21 @@ function PicklistPage() {
     };
 
     // ============================================
-    // CSV upload (new table) and update (refresh metrics)
+    // Update Data (file upload or pasted text) - refresh metrics, keep the work
     // ============================================
-    const handleCSVUpload = async (file: File) => {
-        setUploadStatus('parsing');
-        setError(null);
-        try {
-            const { data, fields, skipped } = parseCSV(await file.text());
-            if (data.length === 0) throw new Error("No valid team rows found in the CSV file");
+    const previewUpdate = (parsed: ParsedCSV) => mergeUpdate(csvData, csvFields, computedColumns, parsed);
 
-            setCSVData(data);
-            setCSVFields(fields);
-            setComputedColumns([]);
-            setPicklist(null);
-            setLastSavedJson(null);
-            setSaveStatus('idle');
-            setSortOrder("Picklist Order");
-            setSortDirection('asc');
-            setUploadStatus('ready');
-            if (skipped > 0) {
-                setAlertInfo(["Error", `${skipped} row(s) skipped (missing, invalid or duplicate team number).`]);
-            }
-            // Drop ?new / a stale ?id from the URL so a refresh restores this unsaved table.
-            router.replace('/picklist');
-            // Ask for a name right away so the picklist is stored in the database.
-            setModalMode('firstSave');
-        } catch (err) {
-            setError(err instanceof Error ? err.message : "Failed to parse CSV file");
-            setUploadStatus('error');
-        }
-    };
+    const applyUpdate = (parsed: ParsedCSV) => {
+        const result = previewUpdate(parsed);
+        setCSVFields(result.fields);
+        setCSVData(applyComputedColumns(result.data, computedColumns, result.fields));
+        setUpdateOpen(false);
 
-    const handleUpdateCSV = async (file: File) => {
-        setUploadStatus('parsing');
-        try {
-            const parsed = parseCSV(await file.text());
-            if (parsed.data.length === 0) throw new Error("No valid team rows found in the CSV file");
-
-            const computedKeys = new Set(computedColumns.map(c => fieldKey(c.name)));
-            const newRowsByTeam = new Map(parsed.data.map(r => [r.teamNumber, r]));
-            const metricFields = parsed.fields.filter(f => !STRUCTURAL_FIELDS.includes(f) && !computedKeys.has(fieldKey(f)));
-            const metricKeys = metricFields.map(fieldKey);
-
-            // Update existing teams: replace metric values, keep order, notes and computed columns.
-            const existingTeams = new Set<number>();
-            let updated = csvData.map(row => {
-                existingTeams.add(row.teamNumber);
-                const fresh = newRowsByTeam.get(row.teamNumber);
-                if (!fresh) return row;
-                const next: CSVRowData = { ...row };
-                for (const key of metricKeys) {
-                    if (fresh[key] === undefined) delete next[key];
-                    else next[key] = fresh[key];
-                }
-                return next;
-            });
-
-            // Teams that are new in this file go to the end of the picklist.
-            const maxOrder = updated.reduce((m, r) => r.picklistOrder !== BLACKLIST_ORDER ? Math.max(m, r.picklistOrder) : m, 0);
-            const addedRows = parsed.data
-                .filter(r => !existingTeams.has(r.teamNumber))
-                .map((r, i) => ({ ...r, picklistOrder: maxOrder + i + 1 }));
-            updated = [...updated, ...addedRows];
-
-            // Columns that are new in this file go after the existing CSV columns.
-            const computedNames = new Set(computedColumns.map(c => c.name));
-            const existingKeys = new Set(csvFields.map(fieldKey));
-            const addedFields = metricFields.filter(f => !existingKeys.has(fieldKey(f)));
-            const baseFields = csvFields.filter(f => !computedNames.has(f));
-            const newFields = [...baseFields, ...addedFields, ...csvFields.filter(f => computedNames.has(f))];
-
-            setCSVFields(newFields);
-            setCSVData(applyComputedColumns(updated, computedColumns, newFields));
-            setUploadStatus('ready');
-
-            const parts = ["Metrics updated; picklist order and notes kept."];
-            if (addedRows.length) parts.push(`${addedRows.length} new team(s) added.`);
-            if (addedFields.length) parts.push(`New column(s): ${addedFields.join(', ')}.`);
-            if (parsed.skipped) parts.push(`${parsed.skipped} row(s) skipped.`);
-            setAlertInfo(["Success", parts.join(' ')]);
-        } catch (err) {
-            setUploadStatus('ready');
-            setAlertInfo(["Error", err instanceof Error ? err.message : "Failed to update from CSV file"]);
-        }
-    };
-
-    const triggerFileUpload = () => {
-        (document.getElementById('csv-file-input') as HTMLInputElement | null)?.click();
+        const parts = ["Metrics updated; picklist order and notes kept."];
+        if (result.addedTeams) parts.push(`${result.addedTeams} new team(s) added.`);
+        if (result.addedFields.length) parts.push(`New column(s): ${result.addedFields.join(', ')}.`);
+        if (parsed.skipped) parts.push(`${parsed.skipped} row(s) skipped.`);
+        setAlertInfo(["Success", parts.join(' ')]);
     };
 
     // ============================================
@@ -563,63 +491,43 @@ function PicklistPage() {
                 </div>
                 <div className="flex flex-col items-center justify-center gap-2">
                     <button
-                        onClick={triggerFileUpload}
-                        disabled={uploadStatus === 'parsing' || isLoading}
+                        onClick={() => hasTableData ? setUpdateOpen(true) : setCreateOpen(true)}
+                        disabled={isLoading}
                         title={hasTableData
-                            ? "Upload a new CSV to refresh metric values. Picklist order, notes and computed columns are kept; new teams and columns are added."
-                            : "Upload a CSV file with team data to get started"
+                            ? "Paste or upload newer data to refresh metric values. Picklist order, notes and computed columns are kept; new teams and columns are added."
+                            : "Create a picklist by pasting from your spreadsheet or uploading a CSV"
                         }
                         className="flex items-center gap-2 px-4 py-2 text-white font-semibold rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed bg-[#006400] enabled:hover:bg-[#228B22]"
                     >
                         <DocumentArrowUpIcon className="w-5 h-5" />
-                        <span>{hasTableData ? 'Update Data' : 'Upload CSV'}</span>
+                        <span>{hasTableData ? 'Update Data' : 'New Picklist'}</span>
                     </button>
                 </div>
                 <Summarizer
                     bestPick={bestPick}
-                    bestCoralBot={bestCoralBot}
-                    bestAlgaeBot={bestAlgaeBot}
+                    bestAutoBot={bestAutoBot}
+                    bestReliableBot={bestReliableBot}
                 />
             </div>
-            {/* Hidden file input - triggered programmatically */}
-            <input
-                id="csv-file-input"
-                type="file"
-                accept=".csv,text/csv"
-                onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    e.target.value = ''; // allow re-selecting the same file
-                    if (!file) return;
-                    if (hasTableData) handleUpdateCSV(file);
-                    else handleCSVUpload(file);
-                }}
-                style={{ display: 'none' }}
-            />
-
             <div className="w-[95vw] md:w-11/12 h-[42%] md:h-[72%] mt-5 md:mt-6 ml-[5vw] md:ml-0">
                 {!hasTableData ? (
                     <div className="flex flex-col items-center justify-center h-full border-2 border-dashed border-gray-600 rounded-xl bg-slate-800/30">
                         <DocumentArrowUpIcon className="w-24 h-24 text-gray-500 mb-6" />
                         <h2 className="text-2xl font-bold text-white mb-2">
-                            {isLoading || !isReady ? 'Loading picklist…' : uploadStatus === 'parsing' ? 'Parsing CSV...' : 'No Data Loaded'}
+                            {isLoading || !isReady ? 'Loading picklist…' : 'No picklist open'}
                         </h2>
                         {!isLoading && isReady && (
-                            <p className="text-gray-400 mb-6">
-                                {uploadStatus === 'parsing' ? 'Please wait...' : 'Upload a CSV file to get started'}
-                            </p>
-                        )}
-                        {uploadStatus === 'error' && error && (
-                            <div className="mb-4 px-4 py-2 bg-red-500/20 border border-red-500/50 rounded-lg text-red-300 text-sm max-w-md text-center">
-                                {error}
-                            </div>
-                        )}
-                        {uploadStatus !== 'parsing' && !isLoading && isReady && (
-                            <button
-                                onClick={triggerFileUpload}
-                                className="px-6 py-3 bg-green-600 hover:bg-green-700 text-white font-semibold rounded-lg transition-colors cursor-pointer"
-                            >
-                                Upload CSV
-                            </button>
+                            <>
+                                <p className="text-gray-400 mb-6 text-center px-4">
+                                    Create one by pasting from your scouting spreadsheet or uploading a CSV, or open one from Saved Picklists.
+                                </p>
+                                <button
+                                    onClick={() => setCreateOpen(true)}
+                                    className="px-6 py-3 bg-green-600 hover:bg-green-700 text-white font-semibold rounded-lg transition-colors cursor-pointer"
+                                >
+                                    Create picklist
+                                </button>
+                            </>
                         )}
                     </div>
                 ) : (
@@ -630,8 +538,8 @@ function PicklistPage() {
                         sortOrder={sortOrder}
                         sortDirection={sortDirection}
                         setBestPick={setBestPick}
-                        setBestCoralBot={setBestCoralBot}
-                        setBestAlgaeBot={setBestAlgaeBot}
+                        setBestAutoBot={setBestAutoBot}
+                        setBestReliableBot={setBestReliableBot}
                         onDataChange={setCSVData}
                         onColumnSort={handleColumnSort}
                         computedColumns={computedColumns}
@@ -644,10 +552,28 @@ function PicklistPage() {
 
             {modalMode && (
                 <SaveModal
-                    title={modalMode === 'saveAs' ? 'Save As New' : modalMode === 'firstSave' ? 'Name Your Picklist' : modalMode === 'deleted' ? 'Picklist Was Deleted' : 'Save Picklist'}
+                    title={modalMode === 'saveAs' ? 'Save As New' : modalMode === 'deleted' ? 'Picklist Was Deleted' : 'Save Picklist'}
                     initialName={modalMode === 'saveAs' && picklist ? `${picklist.name} (copy)` : modalMode === 'deleted' ? deletedName : ''}
                     onClose={() => setModalMode(null)}
                     onSubmit={handleCreate}
+                />
+            )}
+
+            {isCreateOpen && <CreatePicklistModal onClose={() => setCreateOpen(false)} />}
+
+            {isUpdateOpen && (
+                <UpdateDataModal
+                    onClose={() => setUpdateOpen(false)}
+                    onApply={applyUpdate}
+                    preview={(parsed) => {
+                        const r = previewUpdate(parsed);
+                        return (
+                            <p className="text-xs text-gray-300" data-testid="update-preview">
+                                {r.updatedTeams} teams updated · {r.addedTeams} new team(s) · {r.addedFields.length} new column(s)
+                                {r.missingTeams > 0 && <> · {r.missingTeams} team(s) not in this data (kept as-is)</>}
+                            </p>
+                        );
+                    }}
                 />
             )}
 
@@ -665,6 +591,54 @@ function PicklistPage() {
             )}
         </div>
     );
+}
+
+/**
+ * Merge newer scouting data into the current table: metric values are replaced,
+ * picklist order, notes and computed columns are kept, new teams are appended at
+ * the end of the picklist and new columns are added after the existing data columns.
+ * Computed columns are recalculated by the caller.
+ */
+function mergeUpdate(current: CSVRowData[], fields: string[], computedColumns: ComputedColumn[], parsed: ParsedCSV) {
+    const computedKeys = new Set(computedColumns.map(c => fieldKey(c.name)));
+    const newRowsByTeam = new Map(parsed.data.map(r => [r.teamNumber, r]));
+    const metricFields = parsed.fields.filter(f => !STRUCTURAL_FIELDS.includes(f) && !computedKeys.has(fieldKey(f)));
+    const metricKeys = metricFields.map(fieldKey);
+
+    const existingTeams = new Set<number>();
+    let updatedTeams = 0;
+    let data = current.map(row => {
+        existingTeams.add(row.teamNumber);
+        const fresh = newRowsByTeam.get(row.teamNumber);
+        if (!fresh) return row;
+        updatedTeams++;
+        const next: CSVRowData = { ...row };
+        for (const key of metricKeys) {
+            if (fresh[key] === undefined) delete next[key];
+            else next[key] = fresh[key];
+        }
+        return next;
+    });
+
+    const maxOrder = data.reduce((m, r) => r.picklistOrder !== BLACKLIST_ORDER ? Math.max(m, r.picklistOrder) : m, 0);
+    const addedRows = parsed.data
+        .filter(r => !existingTeams.has(r.teamNumber))
+        .map((r, i) => ({ ...r, picklistOrder: maxOrder + i + 1 }));
+    data = [...data, ...addedRows];
+
+    const computedNames = new Set(computedColumns.map(c => c.name));
+    const existingKeys = new Set(fields.map(fieldKey));
+    const addedFields = metricFields.filter(f => !existingKeys.has(fieldKey(f)));
+    const newFields = [...fields.filter(f => !computedNames.has(f)), ...addedFields, ...fields.filter(f => computedNames.has(f))];
+
+    return {
+        data,
+        fields: newFields,
+        updatedTeams,
+        addedTeams: addedRows.length,
+        addedFields,
+        missingTeams: current.length - updatedTeams,
+    };
 }
 
 function toInput(

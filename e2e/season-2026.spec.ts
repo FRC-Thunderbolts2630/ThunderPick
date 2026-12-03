@@ -4,7 +4,7 @@ import { CSVRowData } from '../src/app/lib/types';
 import {
     addComputedColumn, apiGet, byTeam, cell, cleanupQaPicklists, createPicklistFromCsv, fmt, header,
     keyboardDrag, loadFixture, metricFields, num, orderInput, qaName, row, rows, sortedBy, teamOrder,
-    trackConsoleErrors, uploadCsv, waitForSaved,
+    trackConsoleErrors, uploadCsv, waitForSaved, fixtureAsTsv,
 } from './helpers';
 
 /*
@@ -81,9 +81,14 @@ test.describe('2026 season data (74 teams)', () => {
         await expect(page.locator('[data-testid="table-row"][data-blacklisted="true"]')).toHaveCount(noShow.length);
         const firstActive = base.data.find(r => !noShow.includes(r.teamNumber))!.teamNumber;
         await expect(page.getByTestId('best-pick')).toHaveText(String(firstActive));
-        // no coral/algae columns this season -> those cards fall back to the best pick
-        await expect(page.getByTestId('best-coral-bot')).toHaveText(String(firstActive));
-        await expect(page.getByTestId('best-algae-bot')).toHaveText(String(firstActive));
+        // best auto bot = most Auto Fuel Only; best reliable bot = fewest issues, ties -> best picklist order
+        const activeRows = base.data.filter(r => !noShow.includes(r.teamNumber));
+        const bestAuto = activeRows.reduce((a, b) => num(b, 'Auto Fuel Only') > num(a, 'Auto Fuel Only') ? b : a).teamNumber;
+        const issues = (r: CSVRowData) => ['Robot No Show', 'Minor Issue', 'Major Issue', 'Robot Stuck'].reduce((s, f) => s + num(r, f), 0);
+        const bestReliable = activeRows.reduce((a, b) =>
+            issues(b) < issues(a) || (issues(b) === issues(a) && b.picklistOrder < a.picklistOrder) ? b : a).teamNumber;
+        await expect(page.getByTestId('best-auto-bot')).toHaveText(String(bestAuto));
+        await expect(page.getByTestId('best-reliable-bot')).toHaveText(String(bestReliable));
 
         // --- bulk picklist work: drag from far down, type an order, persist ---
         await header(page, 'Picklist Order').click();
@@ -135,8 +140,12 @@ test.describe('2026 season data (74 teams)', () => {
         const snapshot = await apiGet(request, id);
         const snapOrders = new Map<number, number>(snapshot.data.map((r: CSVRowData) => [r.teamNumber, r.picklistOrder]));
 
-        // ---- Update Data with the newer export ----
-        await uploadCsv(page, 'season-2026-update.csv');
+        // ---- Update Data with the newer export, pasted as a spreadsheet copy ----
+        await page.getByRole('button', { name: 'Update Data' }).click();
+        await page.getByLabel('Paste team data').fill(fixtureAsTsv('season-2026-update.csv'));
+        await expect(page.getByTestId('update-preview')).toHaveText(
+            `${base.data.length - 1} teams updated · 1 new team(s) · 1 new column(s) · 1 team(s) not in this data (kept as-is)`);
+        await page.getByRole('button', { name: 'Apply Update' }).click();
         await expect(page.getByText(/Metrics updated; picklist order and notes kept\./)).toBeVisible();
         await expect(page.getByText(/1 new team\(s\) added\./)).toBeVisible();
         await expect(page.getByText(/New column\(s\): Scout Confidence\./)).toBeVisible();

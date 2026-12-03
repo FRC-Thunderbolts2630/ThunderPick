@@ -1,7 +1,7 @@
 import { APIRequestContext, expect, Page } from '@playwright/test';
 import fs from 'fs';
 import path from 'path';
-import { getFieldValue, parseCSV } from '../src/app/lib/csv-parser';
+import { getFieldValue, parseCSV, splitCSV } from '../src/app/lib/csv-parser';
 import { CSVRowData } from '../src/app/lib/types';
 
 export const QA_PREFIX = '__qa__';
@@ -28,22 +28,52 @@ export function trackConsoleErrors(page: Page): string[] {
     return errors;
 }
 
-/** Upload a CSV via the hidden file input on /picklist. */
-export async function uploadCsv(page: Page, file: string) {
-    await page.locator('#csv-file-input').setInputFiles(fixture(file));
+/** Fixture converted to tab-separated text, the way a spreadsheet copy looks. */
+export const fixtureAsTsv = (file: string) =>
+    splitCSV(fs.readFileSync(fixture(file), 'utf8')).map(r => r.join('\t')).join('\n') + '\n';
+
+/** Choose a data source in the open create/update dialog. */
+async function provideData(page: Page, source: { file: string } | { paste: string }) {
+    if ('file' in source) {
+        await page.getByRole('tab', { name: 'Upload file' }).click();
+        await page.getByLabel('Upload data file').setInputFiles(fixture(source.file));
+    } else {
+        await page.getByRole('tab', { name: 'Paste data' }).click();
+        await page.getByLabel('Paste team data').fill(source.paste);
+    }
+    await expect(page.getByTestId('data-preview')).toContainText(/\d+ teams · \d+ columns/);
 }
 
-/** Upload into an empty table and save it under a QA name; returns the picklist id. */
-export async function createPicklistFromCsv(page: Page, file: string, name: string): Promise<string> {
-    await page.goto('/picklist?new=true');
-    await uploadCsv(page, file);
-    const dialog = page.getByRole('heading', { name: 'Name Your Picklist' });
-    await expect(dialog).toBeVisible();
-    await page.locator('#picklistName').fill(name);
-    await page.getByRole('button', { name: 'Save Picklist', exact: true }).click();
+async function createPicklist(page: Page, source: { file: string } | { paste: string }, name: string): Promise<string> {
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Create New Picklist' }).click();
+    await expect(page.getByRole('heading', { name: 'New Picklist' })).toBeVisible();
+    await page.locator('#newPicklistName').fill(name);
+    await provideData(page, source);
+    await page.getByRole('button', { name: 'Create Picklist' }).click();
     await expect(page).toHaveURL(/\/picklist\?id=[0-9a-f-]{36}/);
     await expect(page.getByTestId('picklist-name')).toHaveText(name);
     return new URL(page.url()).searchParams.get('id')!;
+}
+
+/** Create a picklist from the home page by uploading a fixture; returns the picklist id. */
+export const createPicklistFromCsv = (page: Page, file: string, name: string) => createPicklist(page, { file }, name);
+
+/** Create a picklist from the home page by pasting text; returns the picklist id. */
+export const createPicklistFromPaste = (page: Page, text: string, name: string) => createPicklist(page, { paste: text }, name);
+
+/** Update Data on the open picklist by uploading a fixture file. */
+export async function uploadCsv(page: Page, file: string) {
+    await page.getByRole('button', { name: 'Update Data' }).click();
+    await provideData(page, { file });
+    await page.getByRole('button', { name: 'Apply Update' }).click();
+}
+
+/** Update Data on the open picklist by pasting text. */
+export async function pasteUpdate(page: Page, text: string) {
+    await page.getByRole('button', { name: 'Update Data' }).click();
+    await provideData(page, { paste: text });
+    await page.getByRole('button', { name: 'Apply Update' }).click();
 }
 
 export const rows = (page: Page) => page.getByTestId('table-row');
