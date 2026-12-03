@@ -14,8 +14,9 @@ This table maps each feature to the test that covers it and the source files to 
 | Paste preview (teams, columns, separator), CSV text paste, bad paste rejected, name required | picklist.spec › Create from pasted data › preview… | `data-source-input.tsx`, `create-picklist-modal.tsx` |
 | Update Data dialog: paste or upload, with a preview of what will change | season-2026.spec › update data (paste); picklist.spec › Computed columns (upload) | `src/app/ui/event/update-data-modal.tsx`, `mergeUpdate`/`applyUpdate` in `page.tsx` |
 | Empty `/picklist` offers "Create picklist" | Create… › picklist page with nothing open | empty state in `page.tsx` |
-| Sidebar list and open | Create…; Save As + delete | `src/app/ui/event/saved-picklists-sidebar.tsx` |
-| Home page recent picklists | Create… | `src/app/page.tsx` |
+| Home page lists all picklists and opens them; "All picklists" link on the picklist page | Create… | `src/app/page.tsx`, top-left link in `page.tsx` |
+| No manual Save / Save As / Saved Picklists controls (everything autosaves) | Create… | `src/app/picklist/page.tsx` |
+| Delete a picklist from the home page (trash icon, confirm, cancel keeps it; `/picklist` doesn't reopen a deleted picklist) | Team collaboration › delete a picklist from the home page | `handleDeletePicklist` in `src/app/page.tsx` |
 | `/picklist` reopens the last picklist; `?new=true` is empty | Create… | initial-load effect in `src/app/picklist/page.tsx` |
 | Opening a picklist fetches it once; a slow or duplicate response never overwrites edits (regression: lost edits) | Create… › loads it once | `loadFromDatabase` (request sequencing) in `page.tsx` |
 | TBA-style `frc254` / `FRC 694` team numbers | CSV parsing edge cases | team parsing in `csv-parser.ts` |
@@ -35,8 +36,6 @@ This table maps each feature to the test that covers it and the source files to 
 | Rename and delete computed column | Computed columns | `handleAddComputedColumn`, `handleDeleteComputedColumn` in `page.tsx` |
 | Update Data: new metrics, new teams and columns, recompute, keep order and notes | Computed columns + Update Data | `handleUpdateCSV` in `page.tsx` |
 | Autosave status and persistence | most UI tests (`waitForSaved` + reload/API) | autosave effect in `page.tsx` |
-| Save As copy | Team collaboration › save as copy | `handleSaveAs`/`handleCreate` |
-| Deleting the open picklist keeps the table as unsaved work | Team collaboration › save as copy | `handlePicklistDeleted` |
 | Real 2026 export (also used by every picklist.spec test): 74 teams and 27 columns, Rank column, negative values, all-zero heatmap columns, 5-digit teams | season-2026.spec › import, display… | `csv-parser.ts`, `table.tsx` (heatmap, sort), `table-row.tsx` |
 | Formulas and blacklist rule on real 2026 names; summary cards skip teams the rule blacklisted | season-2026.spec › import, display… | `formula.ts`, summary effect in `table.tsx` |
 | Drag from far down a long list; typed order; persists | season-2026.spec › import, display… | `handleOnDragEnd`, autosave |

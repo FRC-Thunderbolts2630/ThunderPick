@@ -1,6 +1,6 @@
 ---
 name: thunderpick-qa
-description: Run full QA on the ThunderPick FRC picklist app (Next.js + Supabase) and report what works and what's broken. Covers lint, type check, production build, and the Playwright end-to-end suite in e2e/. The suite tests CSV upload/update, sorting, drag-and-drop, blacklisting, computed columns, notes, autosave, two-tab conflicts, Save As/delete, and the /api/picklists API, against the real Supabase database with automatic cleanup. Use this whenever the user asks to QA, test, smoke-test or regression-check ThunderPick, asks "does everything still work", wants a check before a deploy, PR or competition, or after changes to the picklist page, table, formulas, CSV parsing or the Supabase API, even if they don't say "QA".
+description: Run full QA on the ThunderPick FRC picklist app (Next.js + Supabase) and report what works and what's broken. Covers lint, type check, production build, and the Playwright end-to-end suite in e2e/. The suite tests CSV upload/update, sorting, drag-and-drop, blacklisting, computed columns, notes, autosave, two-tab conflicts, pasting data, deleting from the home page, and the /api/picklists API, against the real Supabase database with automatic cleanup. Use this whenever the user asks to QA, test, smoke-test or regression-check ThunderPick, asks "does everything still work", wants a check before a deploy, PR or competition, or after changes to the picklist page, table, formulas, CSV parsing or the Supabase API, even if they don't say "QA".
 ---
 
 # ThunderPick QA
@@ -99,7 +99,7 @@ Use this structure, so results compare easily between runs:
 | Computed columns + Update Data | ✅ |
 | Two-tab conflict | ✅ |
 | Deleted by a teammate while editing | ✅ |
-| Save As + delete | ✅ |
+| Delete from home page | ✅ |
 | 2026 season data (74 teams) | ✅ |
 | Update Data after the list is built | ✅ |
 | QA data cleaned up | ✅ |

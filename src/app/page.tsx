@@ -2,10 +2,10 @@
 
 import { useRouter } from 'next/navigation';
 import { useState, useEffect } from 'react';
-import { PlayIcon, ClockIcon } from '@heroicons/react/24/outline';
+import { PlayIcon, ClockIcon, TrashIcon } from '@heroicons/react/24/outline';
 import { rethinkSans } from '@/app/ui/fonts';
 import { PicklistSummary } from '@/app/lib/types';
-import { listPicklists } from '@/app/lib/picklist-api';
+import { deletePicklist, listPicklists } from '@/app/lib/picklist-api';
 import CreatePicklistModal from '@/app/ui/event/create-picklist-modal';
 
 export default function Home() {
@@ -14,6 +14,8 @@ export default function Home() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [showAllPicklists, setShowAllPicklists] = useState(false);
   const [isCreateOpen, setCreateOpen] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   // Load picklists from the database (already sorted most recent first)
   useEffect(() => {
@@ -24,6 +26,26 @@ export default function Home() {
 
   const handleLoadPicklist = (picklist: PicklistSummary) => {
     router.push(`/picklist?id=${encodeURIComponent(picklist.id)}`);
+  };
+
+  const handleDeletePicklist = async (picklist: PicklistSummary) => {
+    if (!confirm(`Delete picklist "${picklist.name}" for the whole team? This cannot be undone.`)) return;
+    setDeleteError(null);
+    setDeletingId(picklist.id);
+    try {
+      await deletePicklist(picklist.id);
+      setRecentPicklists(prev => prev.filter(p => p.id !== picklist.id));
+      // Don't let /picklist try to reopen a picklist that no longer exists.
+      try {
+        if (localStorage.getItem('thunderpick_last_picklist_id') === picklist.id) {
+          localStorage.removeItem('thunderpick_last_picklist_id');
+        }
+      } catch { /* storage unavailable */ }
+    } catch (e) {
+      setDeleteError(e instanceof Error ? e.message : 'Failed to delete picklist.');
+    } finally {
+      setDeletingId(null);
+    }
   };
 
   // Format timestamp to readable date
@@ -42,7 +64,8 @@ export default function Home() {
     return date.toLocaleDateString();
   };
 
-  const displayedPicklists = showAllPicklists ? recentPicklists : recentPicklists.slice(0, 3);
+  const COLLAPSED_COUNT = 5;
+  const displayedPicklists = showAllPicklists ? recentPicklists : recentPicklists.slice(0, COLLAPSED_COUNT);
 
   return (
     <div className="min-h-screen bg-[#0d111b] text-[#ededed]">
@@ -88,26 +111,44 @@ export default function Home() {
           <div className="bg-slate-800/50 border-2 border-green-600/30 rounded-xl p-8 mb-16 max-w-3xl mx-auto">
             <div className="flex items-center gap-3 mb-6">
               <ClockIcon className="w-8 h-8" style={{ color: '#006400' }} />
-              <h2 className="text-2xl font-bold">Recent Picklists</h2>
+              <h2 className="text-2xl font-bold">Picklists</h2>
+              <span className="text-sm text-gray-400">shared with your team · saved automatically</span>
             </div>
+            {deleteError && <p className="text-red-400 text-sm mb-3">{deleteError}</p>}
             <div className="space-y-3 mb-4">
               {displayedPicklists.map((picklist) => (
                 <div
                   key={picklist.id}
-                  onClick={() => handleLoadPicklist(picklist)}
-                  className="bg-slate-700/50 border border-green-600/20 rounded-lg p-4 cursor-pointer hover:border-green-500/50 hover:bg-slate-700/70 transition-all"
+                  data-testid="home-picklist"
+                  data-picklist-name={picklist.name}
+                  className="group relative flex items-stretch bg-slate-700/50 border border-green-600/20 rounded-lg hover:border-green-500/50 hover:bg-slate-700/70 transition-all"
                 >
-                  <div className="flex justify-between items-start mb-2">
-                    <h3 className="font-semibold text-lg text-green-400">{picklist.name}</h3>
-                    <span className="text-xs text-gray-500">{formatDate(picklist.updatedAt)}</span>
-                  </div>
-                  <p className="text-sm text-gray-400">
-                    {picklist.teamCount} teams • {picklist.metricCount} metrics
-                  </p>
+                  <button
+                    onClick={() => handleLoadPicklist(picklist)}
+                    className="flex-1 min-w-0 text-left p-4"
+                    aria-label={`Open picklist ${picklist.name}`}
+                  >
+                    <div className="flex justify-between items-start gap-3 mb-2">
+                      <h3 className="font-semibold text-lg text-green-400 truncate">{picklist.name}</h3>
+                      <span className="text-xs text-gray-500 shrink-0">{formatDate(picklist.updatedAt)}</span>
+                    </div>
+                    <p className="text-sm text-gray-400">
+                      {picklist.teamCount} teams • {picklist.metricCount} metrics
+                    </p>
+                  </button>
+                  <button
+                    onClick={() => handleDeletePicklist(picklist)}
+                    disabled={deletingId === picklist.id}
+                    className="px-4 text-gray-400 hover:text-red-400 hover:bg-red-500/10 rounded-r-lg transition-colors md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 disabled:opacity-50"
+                    title="Delete picklist"
+                    aria-label={`Delete picklist ${picklist.name}`}
+                  >
+                    <TrashIcon className="w-5 h-5" />
+                  </button>
                 </div>
               ))}
             </div>
-            {recentPicklists.length > 3 && (
+            {recentPicklists.length > COLLAPSED_COUNT && (
               <button
                 onClick={() => setShowAllPicklists(!showAllPicklists)}
                 className="w-full text-center text-sm text-green-400 hover:text-green-300 font-semibold"

@@ -32,7 +32,7 @@ test.afterEach(async () => {
 test.afterAll(async ({ request }) => cleanupQaPicklists(request));
 
 test.describe('Create, save and reopen', () => {
-    test('upload CSV, name it, appears in sidebar and home, survives reload', async ({ page, request }) => {
+    test('upload CSV, name it, autosaved, listed on home, survives reload', async ({ page, request }) => {
         const name = qaName('create');
         const id = await createPicklistFromCsv(page, DATA, name);
 
@@ -45,13 +45,17 @@ test.describe('Create, save and reopen', () => {
         expect(saved.data).toHaveLength(teams.length);
         expect(saved.fields).toEqual(S.fields);
 
-        // sidebar lists it
-        await page.getByRole('button', { name: /Saved Picklists \(\d+\)/ }).click();
-        await expect(page.locator(`[data-testid="sidebar-picklist"][data-picklist-name="${name}"]`)).toBeVisible();
+        // no manual save controls: everything autosaves
+        for (const gone of [/Saved Picklists/, /^Save As/, /Save current picklist/]) {
+            await expect(page.getByRole('button', { name: gone })).toHaveCount(0);
+        }
+        await expect(page.getByTitle('Save current picklist')).toHaveCount(0);
 
-        // home page lists it and opens it
-        await page.goto('/');
-        await page.getByText(name).click();
+        // "All picklists" goes to the home page, which lists it and opens it
+        await page.getByRole('link', { name: 'All picklists' }).click();
+        await expect(page).toHaveURL(/\/$/);
+        await page.locator(`[data-testid="home-picklist"][data-picklist-name="${name}"]`)
+            .getByRole('button', { name: `Open picklist ${name}` }).click();
         await expect(page).toHaveURL(new RegExp(`/picklist\\?id=${id}`));
         await expect(rows(page)).toHaveCount(teams.length);
 
@@ -408,36 +412,36 @@ test.describe('Team collaboration', () => {
         expect(orderOf(saved.data, target)).toBe(1);
     });
 
-    test('save as copy, then delete the open picklist', async ({ page, request }) => {
-        const name = qaName('saveas');
-        const id = await createPicklistFromCsv(page, DATA, name);
-        await expect(rows(page)).toHaveCount(teams.length);
-        await expect(header(page, 'Rank')).toBeVisible();
+    test('delete a picklist from the home page', async ({ page, request }) => {
+        const keep = qaName('keep');
+        const drop = qaName('drop');
+        const keepId = await createPicklistFromCsv(page, DATA, keep);
+        const dropId = await createPicklistFromCsv(page, DATA, drop); // also the "last opened" picklist
 
-        // Save As
-        await page.getByRole('button', { name: 'Save As...' }).click();
-        await expect(page.locator('#picklistName')).toHaveValue(`${name} (copy)`);
-        await page.getByRole('button', { name: 'Save Picklist', exact: true }).click();
-        await expect(page.getByTestId('picklist-name')).toHaveText(`${name} (copy)`);
-        await expect.poll(() => new URL(page.url()).searchParams.get('id')).not.toBe(id);
-        const copyId = new URL(page.url()).searchParams.get('id')!;
-        expect((await apiGet(request, copyId)).data).toHaveLength(teams.length);
-        expect((await apiGet(request, id)).data).toHaveLength(teams.length);
+        await page.goto('/');
+        const dropRow = page.locator(`[data-testid="home-picklist"][data-picklist-name="${drop}"]`);
+        const keepRow = page.locator(`[data-testid="home-picklist"][data-picklist-name="${keep}"]`);
+        await expect(dropRow).toBeVisible();
+        await dropRow.hover();
+        await dropRow.getByRole('button', { name: `Delete picklist ${drop}` }).click(); // confirm() auto-accepted
+        await expect(dropRow).toHaveCount(0);
+        await expect(keepRow).toBeVisible();
 
-        // Delete the open copy from the sidebar -> table stays as unsaved work
-        await page.getByRole('button', { name: /Saved Picklists \(\d+\)/ }).click();
-        const item = page.locator(`[data-testid="sidebar-picklist"][data-picklist-name="${name} (copy)"]`);
-        await item.hover();
-        await item.getByTitle('Delete picklist').click();
-        await expect(item).toHaveCount(0);
-        await expect(page.getByTestId('picklist-name')).toHaveText('Unsaved');
+        expect((await request.get(`/api/picklists/${dropId}`)).status()).toBe(404);
+        expect((await apiGet(request, keepId)).data).toHaveLength(teams.length);
+
+        // /picklist no longer tries to reopen the deleted picklist
+        await page.goto('/picklist');
+        await expect(page.getByRole('heading', { name: 'No picklist open' })).toBeVisible();
         await expect.poll(() => new URL(page.url()).searchParams.get('id')).toBeNull();
-        await expect(rows(page)).toHaveCount(teams.length);
-        expect((await request.get(`/api/picklists/${copyId}`)).status()).toBe(404);
 
-        // Open the original from the sidebar (confirm discarding the unsaved table)
-        await page.locator(`[data-testid="sidebar-picklist"][data-picklist-name="${name}"]`).click();
-        await expect(page).toHaveURL(new RegExp(`id=${id}`));
-        await expect(page.getByTestId('picklist-name')).toHaveText(name);
+        // cancelling the confirm keeps the picklist
+        page.removeAllListeners('dialog');
+        page.once('dialog', d => d.dismiss());
+        await page.goto('/');
+        await keepRow.hover();
+        await keepRow.getByRole('button', { name: `Delete picklist ${keep}` }).click();
+        await expect(keepRow).toBeVisible();
+        expect((await request.get(`/api/picklists/${keepId}`)).status()).toBe(200);
     });
 });

@@ -9,7 +9,6 @@ import { BLACKLIST_ORDER, ComputedColumn, CSVRowData, PicklistInput, SavedPickli
 import Summarizer from "@/app/ui/event/summarizer";
 import SaveModal from "@/app/ui/event/save-modal";
 import Alert from "@/app/ui/alert";
-import SavedPicklistsSidebar from "@/app/ui/event/saved-picklists-sidebar";
 import ComputedColumnModal from "@/app/ui/event/computed-column-modal";
 import { fieldKey, ParsedCSV, STRUCTURAL_FIELDS } from "@/app/lib/csv-parser";
 import CreatePicklistModal from "@/app/ui/event/create-picklist-modal";
@@ -26,7 +25,7 @@ const AUTOSAVE_DELAY_MS = 1500;
 
 type PicklistMeta = { id: string; name: string; version: number };
 type SaveStatus = 'idle' | 'saving' | 'saved' | 'error' | 'conflict';
-type ModalMode = null | 'save' | 'saveAs' | 'deleted';
+type ModalMode = null | 'save' | 'deleted';
 
 const safeStorage = {
     get(key: string): string | null {
@@ -69,7 +68,6 @@ function PicklistPage() {
     const [modalMode, setModalMode] = useState<ModalMode>(null);
     const [deletedName, setDeletedName] = useState('');
     const [[alertType, alertMessage, alertId], setAlert] = useState<[string, string, number]>(["", "", 0]);
-    const [sidebarRefreshKey, setSidebarRefreshKey] = useState(0);
     const [isComputedColumnModalOpen, setComputedColumnModalOpen] = useState(false);
     const [editingColumn, setEditingColumn] = useState<ComputedColumn | null>(null);
     const [bestPick, setBestPick] = useState<CSVRowData>({ teamNumber: 0, picklistOrder: 0 });
@@ -275,7 +273,7 @@ function PicklistPage() {
     };
 
     // ============================================
-    // Saving: first save / save as / manual save
+    // Re-saving a table whose picklist a teammate deleted (autosave handles everything else)
     // ============================================
     const handleCreate = async (name: string) => {
         const input = toInput(name, csvData, csvFields, sortOrder, sortDirection, computedColumns);
@@ -287,55 +285,8 @@ function PicklistPage() {
         setModalMode(null);
         safeStorage.remove(DRAFT_KEY);
         safeStorage.set(LAST_PICKLIST_KEY, saved.id);
-        setSidebarRefreshKey(k => k + 1);
         setAlertInfo(["Success", `Picklist "${saved.name}" saved for your team.`]);
         router.replace(`/picklist?id=${encodeURIComponent(saved.id)}`);
-    };
-
-    const handleSave = () => {
-        if (!hasTableData) return;
-        if (picklist) {
-            saveNow().then(ok => { if (ok) setSidebarRefreshKey(k => k + 1); });
-        } else {
-            setModalMode('save');
-        }
-    };
-
-    const handleSaveAs = () => {
-        if (!hasTableData) return;
-        setModalMode('saveAs');
-    };
-
-    // ============================================
-    // Switching picklists
-    // ============================================
-    const confirmLeaveCurrent = async (): Promise<boolean> => {
-        if (picklist && (isDirty || saveStatus === 'conflict')) {
-            const ok = saveStatus !== 'conflict' && await saveNow();
-            if (!ok) return confirm("Your latest changes could not be saved. Discard them?");
-        }
-        if (!picklist && hasTableData) {
-            return confirm("Your current table has not been saved. Open another picklist and discard it?");
-        }
-        return true;
-    };
-
-    const handleLoadPicklist = async (id: string) => {
-        if (id === picklist?.id) return;
-        if (!(await confirmLeaveCurrent())) return;
-        safeStorage.remove(DRAFT_KEY);
-        router.push(`/picklist?id=${encodeURIComponent(id)}`);
-    };
-
-    const handlePicklistDeleted = (id: string) => {
-        if (id !== picklist?.id) return;
-        // Keep the table on screen as unsaved work.
-        setPicklist(null);
-        setLastSavedJson(null);
-        setSaveStatus('idle');
-        safeStorage.remove(LAST_PICKLIST_KEY);
-        router.replace('/picklist'); // no ?new, so a reload restores the kept table
-        setAlertInfo(["Error", "This picklist was deleted. The table is now unsaved; save it again to keep it."]);
     };
 
     // ============================================
@@ -450,23 +401,14 @@ function PicklistPage() {
         <div className="relative flex flex-col items-center justify-start md:justify-center w-screen max-h-screen h-auto md:h-screen overflow-y-hidden">
             {alertMessage && <Alert key={alertId} color={alertType as "Error" | "Success"} message={alertMessage} />}
 
-            {/* Back to Home (full navigation so the unsaved-changes warning can fire) */}
-            <button
-                onClick={() => { window.location.href = '/'; }}
-                className="fixed bottom-6 left-6 z-[100] inline-flex items-center justify-center p-3 rounded-lg bg-slate-800/90 border border-green-600/30 text-gray-300 hover:text-white hover:border-green-500/50 hover:bg-slate-700/90 transition-all shadow-lg backdrop-blur-sm cursor-pointer"
-                title="Back to Home"
+            {/* All picklists live on the home page. Full navigation so the unsaved-changes warning can fire. */}
+            <a
+                href="/"
+                className="fixed left-4 top-4 z-50 inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-slate-800/90 border border-green-600/30 text-sm font-semibold text-gray-200 hover:text-white hover:border-green-500/50 hover:bg-slate-700/90 transition-colors shadow-lg"
             >
-                <ArrowLeftIcon className="w-5 h-5" />
-            </button>
-
-            <SavedPicklistsSidebar
-                key={sidebarRefreshKey}
-                currentPicklistId={picklist?.id}
-                onLoad={handleLoadPicklist}
-                onDeleted={handlePicklistDeleted}
-                onSave={handleSave}
-                onSaveAs={handleSaveAs}
-            />
+                <ArrowLeftIcon className="w-4 h-4" />
+                All picklists
+            </a>
 
             {saveStatus === 'conflict' && (
                 <div data-testid="conflict-banner" className="fixed top-16 left-1/2 -translate-x-1/2 z-[60] flex flex-col md:flex-row items-center gap-3 px-5 py-3 rounded-lg bg-amber-900/90 border border-amber-500 text-amber-100 text-sm shadow-xl">
@@ -519,7 +461,7 @@ function PicklistPage() {
                         {!isLoading && isReady && (
                             <>
                                 <p className="text-gray-400 mb-6 text-center px-4">
-                                    Create one by pasting from your scouting spreadsheet or uploading a CSV, or open one from Saved Picklists.
+                                    Create one by pasting from your scouting spreadsheet or uploading a CSV, or open one from the list of all picklists.
                                 </p>
                                 <button
                                     onClick={() => setCreateOpen(true)}
@@ -552,8 +494,8 @@ function PicklistPage() {
 
             {modalMode && (
                 <SaveModal
-                    title={modalMode === 'saveAs' ? 'Save As New' : modalMode === 'deleted' ? 'Picklist Was Deleted' : 'Save Picklist'}
-                    initialName={modalMode === 'saveAs' && picklist ? `${picklist.name} (copy)` : modalMode === 'deleted' ? deletedName : ''}
+                    title={modalMode === 'deleted' ? 'Picklist Was Deleted' : 'Save Picklist'}
+                    initialName={modalMode === 'deleted' ? deletedName : ''}
                     onClose={() => setModalMode(null)}
                     onSubmit={handleCreate}
                 />
