@@ -9,7 +9,11 @@ This table maps each feature to the test that covers it and the source files to 
 | Version conflict (409) and force overwrite | api.spec › full lifecycle; picklist.spec › Team collaboration › two tabs | `[id]/route.ts` PUT, `saveNow`/`resolveConflict` in `src/app/picklist/page.tsx` |
 | Input validation (400/404) | api.spec › rejects invalid input | `src/app/api/picklists/schema.ts` |
 | `/event/*` redirect | api.spec › legacy /event links | `next.config.mjs` |
-| Upload CSV, then the name dialog, then save to DB; URL `?id=` | picklist.spec › Create, save and reopen | `handleCSVUpload`, `handleCreate`, `src/app/ui/event/save-modal.tsx` |
+| Home: Create New Picklist dialog (name + upload), straight to `?id=` | picklist.spec › Create, save and reopen (via `createPicklistFromCsv`) | `src/app/ui/event/create-picklist-modal.tsx`, `src/app/page.tsx` |
+| Create from **pasted** spreadsheet data (tab-separated) gives data identical to the CSV upload | picklist.spec › Create from pasted data | `data-source-input.tsx`, `detectDelimiter` in `csv-parser.ts` |
+| Paste preview (teams, columns, separator), CSV text paste, bad paste rejected, name required | picklist.spec › Create from pasted data › preview… | `data-source-input.tsx`, `create-picklist-modal.tsx` |
+| Update Data dialog: paste or upload, with a preview of what will change | season-2026.spec › update data (paste); picklist.spec › Computed columns (upload) | `src/app/ui/event/update-data-modal.tsx`, `mergeUpdate`/`applyUpdate` in `page.tsx` |
+| Empty `/picklist` offers "Create picklist" | Create… › picklist page with nothing open | empty state in `page.tsx` |
 | Sidebar list and open | Create…; Save As + delete | `src/app/ui/event/saved-picklists-sidebar.tsx` |
 | Home page recent picklists | Create… | `src/app/page.tsx` |
 | `/picklist` reopens the last picklist; `?new=true` is empty | Create… | initial-load effect in `src/app/picklist/page.tsx` |
@@ -17,7 +21,7 @@ This table maps each feature to the test that covers it and the source files to 
 | TBA-style `frc254` / `FRC 694` team numbers | CSV parsing edge cases | team parsing in `csv-parser.ts` |
 | Picklist deleted by a teammate while editing: no autosave retry loop, table kept, save dialog with the old name | Team collaboration › deleted by a teammate | 404 branch of `doSave` in `page.tsx` |
 | CSV parsing: quotes, BOM/CRLF, bad and duplicate rows, Team+Team Number, colliding headers, blank cells | picklist.spec › CSV parsing edge cases | `src/app/lib/csv-parser.ts` |
-| Unsaved draft restored after reload | CSV parsing edge cases | draft effect in `src/app/picklist/page.tsx` |
+| Unsaved draft restored after reload (after a teammate deletes the open picklist) | Team collaboration › deleted by a teammate | draft effect in `src/app/picklist/page.tsx` |
 | Sorting by any column, including Team; blanks last | Table interactions; CSV edge cases | `sortRows` in `src/app/ui/event/table.tsx` |
 | Drag-and-drop renumbers picklist order and persists | Table interactions | `handleOnDragEnd` in `table.tsx` |
 | Order input, ▲/▼, Enter, duplicate warning | Table interactions | `src/app/ui/event/table-row.tsx` |
