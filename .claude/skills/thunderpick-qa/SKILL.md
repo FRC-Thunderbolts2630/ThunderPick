@@ -69,6 +69,7 @@ Run everything from the repo root.
      - **App bug**: the app did the wrong thing. Find the likely spot in `src/`. The coverage map links features to files.
      - **Test or timing problem**: for example, reading the DOM before React re-rendered, or a selector that changed. Rerun just that test once (`-g`). A test that passes on rerun is flaky. Report it as flaky, not as passing.
      - **Environment**: Supabase unreachable, port in use, Chrome missing.
+       - **Stale dev server:** many unrelated tests fail at once, or the server log shows `fetch failed` or webpack `ENOENT … .next/…` cache errors. This usually means a long-running `pnpm dev` has a corrupted `.next` cache, often after switching branches. Stop the dev server, delete `.next` (it's only a build cache), start `pnpm dev` again, and rerun before reporting app bugs.
 
 5. **Check cleanup**: `bash .claude/skills/thunderpick-qa/scripts/qa-leftovers.sh`
    - It should report no leftovers.
@@ -92,6 +93,7 @@ Use this structure, so results compare easily between runs:
 | Build | ✅ |
 | API contract (3 tests) | ✅ |
 | Create/save/reopen | ✅ |
+| Create from pasted data (spreadsheet copy) | ✅ |
 | CSV edge cases + unsaved draft | ✅ |
 | Table: sort, drag, order, blacklist | ✅ |
 | Computed columns + Update Data | ✅ |
