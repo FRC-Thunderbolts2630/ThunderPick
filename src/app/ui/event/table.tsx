@@ -31,35 +31,45 @@ function sortRows(data: CSVRowData[], sortOrder: string, sortDirection: SortDire
     return [...sorted, ...blacklisted];
 }
 
-/** Team with the highest numeric value in the given column (0 if the column is missing). */
-function bestBy(rows: CSVRowData[], field: string): number {
-    let best: CSVRowData | null = null;
-    let bestValue = -Infinity;
-    for (const row of rows) {
-        const v = getFieldValue(row, field);
-        if (typeof v !== 'number') continue;
-        if (v > bestValue) { best = row; bestValue = v; }
-    }
-    return best?.teamNumber ?? 0;
-}
-
+/*
+ * Summary cards. They depend only on the data, never on the picklist order:
+ *   best pick         = highest Epa Total Points + Tba Opr
+ *   best auto bot     = highest Auto Fuel Only
+ *   best reliable bot = fewest Robot No Show + Minor Issue + Major Issue + Robot Stuck, ties -> best pick score
+ * Exact ties go to the lower team number.
+ */
+const STRENGTH_FIELDS = ['Epa Total Points', 'Tba Opr'];
 const RELIABILITY_FIELDS = ['Robot No Show', 'Minor Issue', 'Major Issue', 'Robot Stuck'];
 
-/** Team with the fewest problems (sum of the reliability columns); ties go to the better picklist order. */
-function mostReliable(rows: CSVRowData[]): number {
-    let best: CSVRowData | null = null;
-    let bestScore = Infinity;
-    for (const row of rows) {
-        const values = RELIABILITY_FIELDS.map(f => getFieldValue(row, f)).filter((v): v is number => typeof v === 'number');
-        if (values.length === 0) continue;
-        const score = values.reduce((s, v) => s + v, 0);
-        if (score < bestScore || (score === bestScore && best && row.picklistOrder < best.picklistOrder)) {
-            best = row;
-            bestScore = score;
-        }
-    }
-    return best?.teamNumber ?? 0;
+/** Sum of the given columns (missing values count as 0); undefined if the row has none of them. */
+function sumOf(row: CSVRowData, fields: string[]): number | undefined {
+    const values = fields.map(f => getFieldValue(row, f)).filter((v): v is number => typeof v === 'number');
+    return values.length ? values.reduce((s, v) => s + v, 0) : undefined;
 }
+
+/** Row ranked first by `better`, skipping rows without a score; scanned by team number so exact ties go to the lower team. */
+function topRow<T>(rows: CSVRowData[], score: (r: CSVRowData) => T | undefined, better: (a: T, b: T) => boolean): CSVRowData | undefined {
+    let best: CSVRowData | undefined;
+    let bestScore: T | undefined;
+    for (const row of [...rows].sort((a, b) => a.teamNumber - b.teamNumber)) {
+        const s = score(row);
+        if (s === undefined) continue;
+        if (bestScore === undefined || better(s, bestScore)) { best = row; bestScore = s; }
+    }
+    return best;
+}
+
+const strongest = (rows: CSVRowData[]) => topRow(rows, r => sumOf(r, STRENGTH_FIELDS), (a, b) => a > b);
+
+const bestAuto = (rows: CSVRowData[]) => topRow(rows, r => {
+    const v = getFieldValue(r, 'Auto Fuel Only');
+    return typeof v === 'number' ? v : undefined;
+}, (a, b) => a > b);
+
+const mostReliable = (rows: CSVRowData[]) => topRow(rows, r => {
+    const issues = sumOf(r, RELIABILITY_FIELDS);
+    return issues === undefined ? undefined : { issues, strength: sumOf(r, STRENGTH_FIELDS) ?? 0 };
+}, (a, b) => a.issues < b.issues || (a.issues === b.issues && a.strength > b.strength));
 
 export default function Table({
     data,
@@ -177,10 +187,11 @@ export default function Table({
             setBestReliableBot(0);
             return;
         }
-        const best = active.reduce((a, b) => b.picklistOrder < a.picklistOrder ? b : a);
+        // Without EPA/OPR columns (older exports), fall back to the top of the picklist.
+        const best = strongest(active) ?? active.reduce((a, b) => b.picklistOrder < a.picklistOrder ? b : a);
         setBestPick(best);
-        setBestAutoBot(bestBy(active, 'Auto Fuel Only') || best.teamNumber);
-        setBestReliableBot(mostReliable(active) || best.teamNumber);
+        setBestAutoBot((bestAuto(active) ?? best).teamNumber);
+        setBestReliableBot((mostReliable(active) ?? best).teamNumber);
     }, [data, setBestPick, setBestAutoBot, setBestReliableBot]);
 
     // Min/max of each numeric column for the heatmap.

@@ -19,10 +19,10 @@ export default function Summarizer({ bestPick, bestAutoBot, bestReliableBot } : 
                 </div>
                 <div className="flex flex-col md:hidden items-center justify-center gap-1.5">
                     <div className="bg-blue-500 rounded-md w-5/6 py-0.5">
-                        <p className={`${rethinkSans.className} antialiased font-bold text-[13px] text-[#0d111b] ml-5`}>{formatMetric(bestPick, 'Auto EPA')} auto pts</p>
+                        <p className={`${rethinkSans.className} antialiased font-bold text-[13px] text-[#0d111b] ml-5`}>{formatMetric(bestPick, 'Epa Total Points')} EPA</p>
                     </div>
                     <div className="bg-blue-500 rounded-md w-5/6 py-0.5">
-                        <p className={`${rethinkSans.className} antialiased font-bold text-[13px] text-[#0d111b] ml-5`}>{formatMetric(bestPick, 'Teleop EPA')} teleop pts</p>
+                        <p className={`${rethinkSans.className} antialiased font-bold text-[13px] text-[#0d111b] ml-5`}>{formatMetric(bestPick, 'Tba Opr')} OPR</p>
                     </div>
                 </div>
                 <div className="hidden md:flex items-center justify-center">

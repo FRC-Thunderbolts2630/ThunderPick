@@ -25,7 +25,8 @@ This table maps each feature to the test that covers it and the source files to 
 | Sorting by any column, including Team; blanks last | Table interactions; CSV edge cases | `sortRows` in `src/app/ui/event/table.tsx` |
 | Drag-and-drop renumbers picklist order and persists | Table interactions | `handleOnDragEnd` in `table.tsx` |
 | Order input, ▲/▼, Enter, duplicate warning | Table interactions | `src/app/ui/event/table-row.tsx` |
-| Blacklist/un-blacklist restores order; best pick updates | Table interactions | `setBlacklisted` in `table.tsx`, summary effect, `src/app/ui/event/summarizer.tsx` |
+| Blacklist/un-blacklist restores order; summary cards update | Table interactions | `setBlacklisted` in `table.tsx`, summary effect, `src/app/ui/event/summarizer.tsx` |
+| **Summary cards** (best pick = highest Epa Total Points + Tba Opr; best auto bot = highest Auto Fuel Only; best reliable bot = fewest No Show + Minor + Major + Stuck, ties by Epa + Opr): never change when the picklist is reordered (drag, typed order, sort), skip blacklisted teams, survive reload (regression: reliable bot used to follow the picklist order) | season-2026.spec › summary cards follow the data, not the picklist order; also checked in import, update data, Table interactions | `strongest`/`bestAuto`/`mostReliable` and the summary effect in `table.tsx`, `summarizer.tsx` |
 | Numeric formula, formula using another computed column, `Climb %`-style names | Computed columns; CSV edge cases | `src/app/lib/formula.ts` |
 | Formula safety (no `fetch`, `=`, identifiers) | Computed columns | token whitelist in `formula.ts` |
 | Column-name collision rejected | Computed columns | `src/app/ui/event/computed-column-modal.tsx` |
@@ -37,7 +38,7 @@ This table maps each feature to the test that covers it and the source files to 
 | Save As copy | Team collaboration › save as copy | `handleSaveAs`/`handleCreate` |
 | Deleting the open picklist keeps the table as unsaved work | Team collaboration › save as copy | `handlePicklistDeleted` |
 | Real 2026 export (also used by every picklist.spec test): 74 teams and 27 columns, Rank column, negative values, all-zero heatmap columns, 5-digit teams | season-2026.spec › import, display… | `csv-parser.ts`, `table.tsx` (heatmap, sort), `table-row.tsx` |
-| Formulas and blacklist rule on real 2026 names; summary cards fall back to the best pick when there are no coral/algae columns | season-2026.spec › import, display… | `formula.ts`, summary effect in `table.tsx` |
+| Formulas and blacklist rule on real 2026 names; summary cards skip teams the rule blacklisted | season-2026.spec › import, display… | `formula.ts`, summary effect in `table.tsx` |
 | Drag from far down a long list; typed order; persists | season-2026.spec › import, display… | `handleOnDragEnd`, autosave |
 | **Update Data after the list is built:** new values shown, unchanged values kept, order kept exactly, notes kept, computed values recalculated, the rule blacklists newly matching teams and keeps manual blacklists, a team missing from the file is kept, the new team is appended, the new column appears, saved and reloaded, a second identical upload changes nothing | season-2026.spec › update data after the list is built | `handleUpdateCSV` in `page.tsx`, `applyComputedColumns` |
 | No browser console errors | every UI test (`afterEach`) | — |
@@ -61,6 +62,7 @@ All UI tests use the real 2026 export. Expected values are computed from the fil
   - a new `Scout Confidence` column
 
 ## Product decisions the tests lock in
+- The summary cards come from the data only, never the picklist order (`expectedSummary` in `e2e/helpers.ts` holds the rules). Exact ties go to the lower team number. If a CSV has no Epa Total Points / Tba Opr columns, best pick falls back to the top of the picklist; if it has no Auto Fuel Only or issue columns, that card shows the best pick.
 - A team that stops matching a blacklist rule after Update Data **stays blacklisted** until someone unchecks it by hand. Rules only ever add to the blacklist. Change the "update data" test if this is changed on purpose.
 
 ## Known gaps (not automated yet)

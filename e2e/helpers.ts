@@ -138,6 +138,36 @@ export async function keyboardDrag(page: Page, team: number, steps: number) {
 export const loadFixture = (file: string) => parseCSV(fs.readFileSync(fixture(file), 'utf8'));
 export const byTeam = (data: CSVRowData[]) => new Map(data.map(r => [r.teamNumber, r]));
 export const num = (r: CSVRowData, f: string) => getFieldValue(r, f) as number;
+
+/**
+ * What the three summary cards should show, from the data alone (never the picklist order):
+ *   best pick         = highest Epa Total Points + Tba Opr
+ *   best auto bot     = highest Auto Fuel Only
+ *   best reliable bot = lowest Robot No Show + Minor Issue + Major Issue + Robot Stuck,
+ *                       ties -> higher Epa Total Points + Tba Opr
+ * Exact ties go to the lower team number. Blacklisted teams (order 999) are ignored.
+ */
+export function expectedSummary(data: CSVRowData[]) {
+    const v = (r: CSVRowData, f: string) => Number(getFieldValue(r, f)) || 0;
+    const strength = (r: CSVRowData) => v(r, 'Epa Total Points') + v(r, 'Tba Opr');
+    const issues = (r: CSVRowData) => ['Robot No Show', 'Minor Issue', 'Major Issue', 'Robot Stuck'].reduce((s, f) => s + v(r, f), 0);
+    const active = [...data.filter(r => r.picklistOrder !== 999)].sort((a, b) => a.teamNumber - b.teamNumber);
+    const top = (better: (a: CSVRowData, b: CSVRowData) => boolean) =>
+        active.reduce((best, r) => (better(r, best) ? r : best)).teamNumber;
+    return {
+        pick: top((a, b) => strength(a) > strength(b)),
+        auto: top((a, b) => v(a, 'Auto Fuel Only') > v(b, 'Auto Fuel Only')),
+        reliable: top((a, b) => issues(a) < issues(b) || (issues(a) === issues(b) && strength(a) > strength(b))),
+    };
+}
+
+/** Assert the three summary cards against expectedSummary(data). */
+export async function expectSummaryCards(page: Page, data: CSVRowData[]) {
+    const e = expectedSummary(data);
+    await expect(page.getByTestId('best-pick')).toHaveText(String(e.pick));
+    await expect(page.getByTestId('best-auto-bot')).toHaveText(String(e.auto));
+    await expect(page.getByTestId('best-reliable-bot')).toHaveText(String(e.reliable));
+}
 /** How the table displays a value (numbers with 2 decimals, Rank as an integer, blank as "-"). */
 export const fmt = (field: string, v: number | string | undefined) =>
     v === undefined || v === '' ? '-' : typeof v === 'number' ? (field === 'Rank' ? String(Math.round(v)) : v.toFixed(2)) : v;
