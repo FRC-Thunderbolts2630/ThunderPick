@@ -1,47 +1,55 @@
-type BasePicklistSchema = {
-    teamNumber: number,
-    totalEpa: number,
-    autoEpa: number,
-    teleopEpa: number
-}
-
-export type PicklistSchema2024 = BasePicklistSchema & {
-    totalNotesInAuto: number
-    totalNotesInSpeaker: number
-    totalNotesInAmp: number
-}
-
-export type PicklistSchema2025 = BasePicklistSchema & {
-    totalCoralInAuto: number,
-    coralL1: number,
-    coralL2: number,
-    coralL3: number,
-    coralL4: number,
-    totalAlgaeInNet: number,
-    endgamePoints: number
-}
-
-// Dynamic CSV data type - supports arbitrary columns from uploaded CSV
+// One row of the picklist table. Arbitrary CSV columns are stored under
+// normalized keys (see `fieldKey` in csv-parser.ts).
 export type CSVRowData = {
     teamNumber: number;
     picklistOrder: number;
-    [key: string]: number | string;
+    // Picklist order a team had before it was blacklisted (picklistOrder = 999),
+    // so un-blacklisting can restore it.
+    _prevPicklistOrder?: number;
+    [key: string]: number | string | undefined;
+};
+
+export const BLACKLIST_ORDER = 999;
+
+export type ColumnType = 'numeric' | 'boolean' | 'text';
+
+export interface ComputedColumn {
+    name: string;
+    formula: string;
+    type: ColumnType;
+    isBlacklist?: boolean; // boolean columns only: auto-blacklist teams matching the condition
 }
 
-export type Branches = "L1" | "L2" | "L3" | "L4"
+export type SortDirection = 'asc' | 'desc';
 
-export type SortOrder = "Total EPA" | "Total Coral in Auto" | "Total Coral on Selected Branch" | "Total Algae in Net" | "Endgame Points";
+// Full picklist as stored in the database.
+export interface SavedPicklist {
+    id: string;
+    name: string;
+    data: CSVRowData[];
+    fields: string[];
+    sortOrder: string;
+    sortDirection: SortDirection;
+    computedColumns: ComputedColumn[];
+    version: number;
+    updatedAt: string;
+}
 
-export const emptySchema: PicklistSchema2025 = {
-    teamNumber: 0,
-    totalEpa: 0,
-    autoEpa: 0,
-    teleopEpa: 0,
-    totalCoralInAuto: 0,
-    coralL1: 0,
-    coralL2: 0,
-    coralL3: 0,
-    coralL4: 0,
-    totalAlgaeInNet: 0,
-    endgamePoints: 0
+// Lightweight row for picklist listings (no table data).
+export interface PicklistSummary {
+    id: string;
+    name: string;
+    teamCount: number;
+    metricCount: number;
+    updatedAt: string;
+}
+
+// Body for creating/updating a picklist.
+export interface PicklistInput {
+    name: string;
+    data: CSVRowData[];
+    fields: string[];
+    sortOrder: string;
+    sortDirection: SortDirection;
+    computedColumns: ComputedColumn[];
 }

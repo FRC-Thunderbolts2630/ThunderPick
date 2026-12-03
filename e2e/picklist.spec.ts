@@ -1,0 +1,383 @@
+import { test, expect } from '@playwright/test';
+import { CSVRowData } from '../src/app/lib/types';
+import {
+    addComputedColumn, apiGet, cell, cleanupQaPicklists, createPicklistFromCsv, header, keyboardDrag,
+    loadFixture, num, orderInput, qaName, row, rows, sortedBy, teamOrder, trackConsoleErrors, uploadCsv, waitForSaved,
+} from './helpers';
+
+// Core UI flows, driven by the real 2026 scouting export (e2e/fixtures/season-2026.csv).
+// Expected values are computed from the file, so a newer export can replace it.
+const S = loadFixture('season-2026.csv');
+const teams = S.data.map(r => r.teamNumber);             // CSV order = initial picklist order
+const DATA = 'season-2026.csv';
+const orderOf = (data: CSVRowData[], team: number) => data.find(r => r.teamNumber === team)!.picklistOrder;
+
+// Console noise that is expected (e.g. a 404 when opening a deleted picklist).
+const IGNORED_CONSOLE = [/Failed to load resource/, /Download the React DevTools/];
+
+let consoleErrors: string[] = [];
+
+test.beforeEach(async ({ page }) => {
+    consoleErrors = trackConsoleErrors(page);
+    page.on('dialog', d => d.accept()); // confirm() prompts: delete column / picklist
+});
+
+test.afterEach(async () => {
+    const real = consoleErrors.filter(e => !IGNORED_CONSOLE.some(r => r.test(e)));
+    expect(real, 'browser console errors').toEqual([]);
+});
+
+test.afterAll(async ({ request }) => cleanupQaPicklists(request));
+
+test.describe('Create, save and reopen', () => {
+    test('upload CSV, name it, appears in sidebar and home, survives reload', async ({ page, request }) => {
+        const name = qaName('create');
+        const id = await createPicklistFromCsv(page, DATA, name);
+
+        await expect(rows(page)).toHaveCount(teams.length);
+        await expect.poll(() => teamOrder(page)).toEqual(teams);
+        await expect(page.getByTestId('best-pick')).toHaveText(String(teams[0]));
+
+        // stored in the database
+        const saved = await apiGet(request, id);
+        expect(saved.data).toHaveLength(teams.length);
+        expect(saved.fields).toEqual(S.fields);
+
+        // sidebar lists it
+        await page.getByRole('button', { name: /Saved Picklists \(\d+\)/ }).click();
+        await expect(page.locator(`[data-testid="sidebar-picklist"][data-picklist-name="${name}"]`)).toBeVisible();
+
+        // home page lists it and opens it
+        await page.goto('/');
+        await page.getByText(name).click();
+        await expect(page).toHaveURL(new RegExp(`/picklist\\?id=${id}`));
+        await expect(rows(page)).toHaveCount(teams.length);
+
+        // plain /picklist reopens the last picklist
+        await page.goto('/picklist');
+        await expect(page).toHaveURL(new RegExp(`id=${id}`));
+        await expect(page.getByTestId('picklist-name')).toHaveText(name);
+    });
+
+    test('opening a picklist loads it once; an edit made right after load is not overwritten', async ({ page, request }) => {
+        const id = await createPicklistFromCsv(page, DATA, qaName('reload-race'));
+        const target = teams[5];
+
+        // Slow the picklist response down so a duplicate/stale load would land after the edit.
+        let gets = 0;
+        await page.route(`**/api/picklists/${id}`, async route => {
+            if (route.request().method() !== 'GET') return route.continue();
+            gets++;
+            await new Promise(r => setTimeout(r, gets === 1 ? 300 : 1500));
+            await route.continue();
+        });
+        await page.reload();
+        await expect(rows(page)).toHaveCount(teams.length);
+
+        // edit immediately after the table appears
+        await orderInput(page, target).fill('1');
+        await orderInput(page, target).press('Enter');
+        await page.waitForTimeout(2000); // longer than any slow duplicate response
+        await expect(orderInput(page, target)).toHaveValue('1');
+        expect(gets, 'picklist fetched more than once on load').toBe(1);
+        await waitForSaved(page);
+        expect(orderOf((await apiGet(request, id)).data, target)).toBe(1);
+    });
+
+    test('new picklist page starts empty', async ({ page }) => {
+        await page.goto('/picklist?new=true');
+        await expect(page.getByRole('heading', { name: 'No Data Loaded' })).toBeVisible();
+    });
+});
+
+test.describe('CSV parsing edge cases and unsaved drafts', () => {
+    test('quoted values, frc-prefixed teams, duplicate/bad rows, colliding headers, draft restore', async ({ page }) => {
+        await page.goto('/picklist?new=true');
+        await uploadCsv(page, 'edge-cases.csv');
+
+        // Close the name dialog -> unsaved table
+        await expect(page.getByRole('heading', { name: 'Name Your Picklist' })).toBeVisible();
+        await page.getByRole('button', { name: 'Close' }).click();
+        await expect(page.getByTestId('picklist-name')).toHaveText('Unsaved');
+
+        // 7457, 1678 ("1678" quoted), frc2481, "FRC 694"; "abc" and duplicate 7457 skipped
+        await expect.poll(() => teamOrder(page)).toEqual([7457, 1678, 2481, 694]);
+        await expect(row(page, 2481).getByTestId('team-number')).toHaveText('2481');
+        await expect(page.getByText('2 row(s) skipped')).toBeVisible();
+
+        // "Team" name column ignored, colliding AutoEPA renamed, quoted text intact
+        await expect(header(page, 'Auto EPA')).toBeVisible();
+        await expect(header(page, 'AutoEPA (2)')).toBeVisible();
+        await expect(cell(page, 7457, 'Notes')).toHaveText('says "hi"');
+        await expect(cell(page, 7457, 'AutoEPA (2)')).toHaveText('1.00');
+        await expect(cell(page, 1678, 'Climb %')).toHaveText('-');
+
+        // Formula using a column name with a symbol
+        await addComputedColumn(page, { name: 'Climb Score', type: 'Numeric Formula', formula: 'Climb % / 10' });
+        await expect(cell(page, 7457, 'Climb Score')).toHaveText('8.00');
+
+        // Blank cells sort last in both directions
+        await header(page, 'Climb %').click(); // desc
+        await expect.poll(async () => (await teamOrder(page)).at(-1)).toBe(1678);
+        await header(page, 'Climb %').click(); // asc
+        await expect.poll(async () => (await teamOrder(page)).at(-1)).toBe(1678);
+
+        // Unsaved draft survives a reload
+        await page.reload();
+        await expect(rows(page)).toHaveCount(4);
+        await expect(cell(page, 7457, 'Climb Score')).toHaveText('8.00');
+    });
+});
+
+test.describe('Table interactions (autosaved)', () => {
+    test('sorting, drag, order edits, blacklist', async ({ page, request }) => {
+        const id = await createPicklistFromCsv(page, DATA, qaName('table'));
+        const [t0, t1, t2, t3, t4] = teams;
+
+        // --- sorting ---
+        await header(page, 'Epa Total Points').click(); // desc
+        await expect.poll(async () => (await teamOrder(page)).slice(0, 3)).toEqual(sortedBy(S.data, 'Epa Total Points', -1).slice(0, 3));
+        await header(page, 'Epa Total Points').click(); // asc
+        await expect.poll(async () => (await teamOrder(page))[0]).toBe(sortedBy(S.data, 'Epa Total Points', 1)[0]);
+        await header(page, 'Team').click(); // desc, numeric
+        await expect.poll(async () => (await teamOrder(page))[0]).toBe(Math.max(...teams));
+        await header(page, 'Picklist Order').click(); // asc
+        await expect.poll(() => teamOrder(page)).toEqual(teams);
+
+        // --- drag the first team down one place: order is renumbered and saved ---
+        await keyboardDrag(page, t0, 1);
+        await expect.poll(async () => (await teamOrder(page)).slice(0, 3)).toEqual([t1, t0, t2]);
+        await expect(orderInput(page, t1)).toHaveValue('1');
+        await expect(orderInput(page, t0)).toHaveValue('2');
+        await waitForSaved(page);
+        await page.reload();
+        await expect.poll(async () => (await teamOrder(page)).slice(0, 3)).toEqual([t1, t0, t2]);
+
+        // --- order input: type + Enter, duplicate warning ---
+        await orderInput(page, t4).fill('1');
+        await orderInput(page, t4).press('Enter');
+        await expect(orderInput(page, t4)).toHaveValue('1');
+        await expect(row(page, t4).getByTitle(/Duplicate picklist order/)).toBeVisible();
+
+        // --- ▲/▼ buttons commit directly and show the new value ---
+        await row(page, t3).getByRole('button', { name: 'Move up (lower picklist order)' }).click();
+        await expect(orderInput(page, t3)).toHaveValue('3');
+        await row(page, t3).getByRole('button', { name: 'Move down (higher picklist order)' }).click();
+        await expect(orderInput(page, t3)).toHaveValue('4');
+        await waitForSaved(page);
+        expect(orderOf((await apiGet(request, id)).data, t4)).toBe(1);
+
+        // --- blacklist: best pick updates, order restored after a re-sort ---
+        await orderInput(page, t4).fill('5');
+        await orderInput(page, t4).press('Enter');
+        await expect(page.getByTestId('best-pick')).toHaveText(String(t1));
+        await page.getByLabel(`Blacklist team ${t1}`).check();
+        await expect(row(page, t1)).toHaveAttribute('data-blacklisted', 'true');
+        await expect(page.getByTestId('best-pick')).toHaveText(String(t0));
+        await header(page, 'Epa Total Points').click(); // re-sort (used to lose the saved order)
+        await expect.poll(async () => (await teamOrder(page)).at(-1)).toBe(t1); // blacklisted at the bottom
+        await page.getByLabel(`Blacklist team ${t1}`).uncheck();
+        await expect(orderInput(page, t1)).toHaveValue('1');
+        await expect(page.getByTestId('best-pick')).toHaveText(String(t1));
+
+        await waitForSaved(page);
+        const r = (await apiGet(request, id)).data.find((x: CSVRowData) => x.teamNumber === t1);
+        expect(r.picklistOrder).toBe(1);
+        expect(r._prevPicklistOrder).toBeUndefined();
+    });
+});
+
+test.describe('Computed columns and Update Data', () => {
+    test('numeric, chained, blacklist rule, notes, validation, rename, delete, CSV update', async ({ page, request }) => {
+        const id = await createPicklistFromCsv(page, DATA, qaName('computed'));
+        const t0 = teams[0];
+        const r0 = S.data[0];
+
+        // numeric + chained
+        await addComputedColumn(page, { name: 'Double Auto', type: 'Numeric Formula', formula: 'Epa Auto Fuel * 2' });
+        await expect(cell(page, t0, 'Double Auto')).toHaveText((num(r0, 'Epa Auto Fuel') * 2).toFixed(2));
+        await addComputedColumn(page, { name: 'Quad Auto', type: 'Numeric Formula', formula: 'Double Auto * 2' });
+        await expect(cell(page, t0, 'Quad Auto')).toHaveText((num(r0, 'Epa Auto Fuel') * 4).toFixed(2));
+
+        // boolean blacklist rule
+        const foulers = S.data.filter(r => num(r, 'Robot Foul') > 0.2).map(r => r.teamNumber);
+        expect(foulers.length).toBeGreaterThan(0);
+        await addComputedColumn(page, { name: 'Fouls', type: 'Boolean Condition', formula: 'Robot Foul > 0.2', blacklist: true });
+        for (const t of foulers) {
+            await expect(cell(page, t, 'Fouls')).toHaveText('Yes');
+            await expect(row(page, t)).toHaveAttribute('data-blacklisted', 'true');
+        }
+        await expect(page.locator('[data-testid="table-row"][data-blacklisted="true"]')).toHaveCount(foulers.length);
+
+        // text notes column
+        await addComputedColumn(page, { name: 'Scout Notes', type: 'Text' });
+        const notes = page.getByLabel(`Scout Notes for team ${t0}`);
+        await notes.fill('great driver');
+        await notes.press('Enter');
+
+        // rejected formulas and names
+        const modalError = page.locator('.text-red-400');
+        for (const bad of ['fetch(1)', 'Epa Auto Fuel = 3', 'Epa Auto Fuel * window']) {
+            await page.getByTitle('Add computed column').click();
+            await page.locator('#columnName').fill('Bad Column');
+            await page.locator('#formula').fill(bad);
+            await page.getByRole('button', { name: 'Add Column' }).click();
+            await expect(modalError.first()).toBeVisible();
+            await page.getByRole('button', { name: 'Cancel' }).click();
+        }
+        await page.getByTitle('Add computed column').click();
+        await page.locator('#columnName').fill('epatotalpoints'); // collides with "Epa Total Points"
+        await page.locator('#formula').fill('Tba Opr');
+        await page.getByRole('button', { name: 'Add Column' }).click();
+        await expect(page.getByText(/already exists/)).toBeVisible();
+        await page.getByRole('button', { name: 'Cancel' }).click();
+        await expect(header(page, 'Bad Column')).toHaveCount(0);
+
+        // persisted, notes included
+        await waitForSaved(page);
+        const before = await apiGet(request, id);
+        await page.reload();
+        await expect(page.getByLabel(`Scout Notes for team ${t0}`)).toHaveValue('great driver');
+        await expect(cell(page, t0, 'Quad Auto')).toHaveText((num(r0, 'Epa Auto Fuel') * 4).toFixed(2));
+
+        // rename keeps the column working
+        const doubleHeader = page.locator('.group\\/header', { has: header(page, 'Double Auto') });
+        await doubleHeader.getByTitle('Edit computed column').click();
+        await page.locator('#columnName').fill('Auto x2');
+        await page.getByRole('button', { name: 'Save Changes' }).click();
+        await expect(cell(page, t0, 'Auto x2')).toHaveText((num(r0, 'Epa Auto Fuel') * 2).toFixed(2));
+
+        // Update Data with the newer export (see season-2026.spec.ts for its edits)
+        await uploadCsv(page, 'season-2026-update.csv');
+        await expect(page.getByText(/1 new team\(s\) added/)).toBeVisible();
+        await expect(cell(page, 7457, 'Epa Total Points')).toHaveText('300.00');
+        await expect(cell(page, 359, 'Auto x2')).toHaveText('80.00'); // Epa Auto Fuel 34.4 -> 40
+        await expect(row(page, 12345)).toBeVisible();
+        await expect(row(page, 12345)).toHaveAttribute('data-blacklisted', 'false');
+        const maxActive = Math.max(...before.data.filter((r: CSVRowData) => r.picklistOrder !== 999).map((r: CSVRowData) => r.picklistOrder));
+        await expect(orderInput(page, 12345)).toHaveValue(String(maxActive + 1));
+        await expect(header(page, 'Scout Confidence')).toBeAttached();
+        await expect(page.getByLabel(`Scout Notes for team ${t0}`)).toHaveValue('great driver');
+        await expect(orderInput(page, t0)).toHaveValue('1');
+
+        // delete a column used by another column -> dependent shows "-"
+        const renamedHeader = page.locator('.group\\/header', { has: header(page, 'Auto x2') });
+        await renamedHeader.getByTitle('Delete computed column').click();
+        await expect(header(page, 'Auto x2')).toHaveCount(0);
+        await expect(cell(page, t0, 'Quad Auto')).toHaveText('-');
+
+        await waitForSaved(page);
+        const saved = await apiGet(request, id);
+        expect(saved.computedColumns.map((c: { name: string }) => c.name)).toEqual(['Quad Auto', 'Fouls', 'Scout Notes']);
+        expect(saved.data).toHaveLength(teams.length + 1);
+    });
+});
+
+test.describe('Team collaboration', () => {
+    test('two tabs: conflict banner, overwrite, load theirs', async ({ page, browser, request }) => {
+        const id = await createPicklistFromCsv(page, DATA, qaName('conflict'));
+        const [, , tC, tD, tE] = teams;
+
+        const other = await (await browser.newContext()).newPage();
+        const otherErrors = trackConsoleErrors(other);
+        await other.goto(`/picklist?id=${id}`);
+        await expect(rows(other)).toHaveCount(teams.length);
+
+        // Tab A saves first
+        await orderInput(page, tE).fill('1');
+        await orderInput(page, tE).press('Enter');
+        await waitForSaved(page);
+
+        // Tab B is now stale -> banner
+        await orderInput(other, tD).fill('1');
+        await orderInput(other, tD).press('Enter');
+        await expect(other.getByTestId('conflict-banner')).toBeVisible({ timeout: 15_000 });
+
+        // Overwrite with mine
+        await other.getByRole('button', { name: 'Overwrite with mine' }).click();
+        await waitForSaved(other);
+        let saved = await apiGet(request, id);
+        expect(orderOf(saved.data, tD)).toBe(1);
+        expect(orderOf(saved.data, tE)).toBe(5);
+
+        // Tab A is stale now -> load their version
+        await orderInput(page, tC).fill('1');
+        await orderInput(page, tC).press('Enter');
+        await expect(page.getByTestId('conflict-banner')).toBeVisible({ timeout: 15_000 });
+        await page.getByRole('button', { name: 'Load their version' }).click();
+        await expect(page.getByTestId('conflict-banner')).toHaveCount(0);
+        await expect(orderInput(page, tD)).toHaveValue('1');
+        await expect(orderInput(page, tC)).toHaveValue('3');
+        saved = await apiGet(request, id);
+        expect(orderOf(saved.data, tC)).toBe(3);
+
+        expect(otherErrors.filter(e => !IGNORED_CONSOLE.some(r => r.test(e)))).toEqual([]);
+        await other.context().close();
+    });
+
+    test('picklist deleted by a teammate while editing: no retry loop, table kept, saved as new', async ({ page, request }) => {
+        const name = qaName('deleted');
+        const id = await createPicklistFromCsv(page, DATA, name);
+        const target = teams[2];
+
+        let puts = 0;
+        await page.route('**/api/picklists/**', route => {
+            if (route.request().method() === 'PUT') puts++;
+            return route.continue();
+        });
+
+        // a teammate deletes it
+        expect((await request.delete(`/api/picklists/${id}`)).status()).toBe(204);
+
+        // we keep editing -> autosave hits 404 -> dialog to save it again, under the same name
+        await orderInput(page, target).fill('1');
+        await orderInput(page, target).press('Enter');
+        await expect(page.getByRole('heading', { name: 'Picklist Was Deleted' })).toBeVisible({ timeout: 10_000 });
+        await expect(page.locator('#picklistName')).toHaveValue(name);
+        await expect(page.getByTestId('picklist-name')).toHaveText('Unsaved');
+        await page.waitForTimeout(7000); // the old behaviour retried every 6s
+        expect(puts, 'autosave kept retrying after the picklist was deleted').toBe(1);
+
+        await page.getByRole('button', { name: 'Save Picklist', exact: true }).click();
+        await expect(page.getByTestId('picklist-name')).toHaveText(name);
+        await expect(page).toHaveURL(/\/picklist\?id=[0-9a-f-]{36}/);
+        expect(new URL(page.url()).searchParams.get('id')).not.toBe(id);
+        const newId = new URL(page.url()).searchParams.get('id')!;
+        const saved = await apiGet(request, newId);
+        expect(saved.data).toHaveLength(teams.length);
+        expect(orderOf(saved.data, target)).toBe(1);
+    });
+
+    test('save as copy, then delete the open picklist', async ({ page, request }) => {
+        const name = qaName('saveas');
+        const id = await createPicklistFromCsv(page, DATA, name);
+        await expect(rows(page)).toHaveCount(teams.length);
+        await expect(header(page, 'Rank')).toBeVisible();
+
+        // Save As
+        await page.getByRole('button', { name: 'Save As...' }).click();
+        await expect(page.locator('#picklistName')).toHaveValue(`${name} (copy)`);
+        await page.getByRole('button', { name: 'Save Picklist', exact: true }).click();
+        await expect(page.getByTestId('picklist-name')).toHaveText(`${name} (copy)`);
+        await expect.poll(() => new URL(page.url()).searchParams.get('id')).not.toBe(id);
+        const copyId = new URL(page.url()).searchParams.get('id')!;
+        expect((await apiGet(request, copyId)).data).toHaveLength(teams.length);
+        expect((await apiGet(request, id)).data).toHaveLength(teams.length);
+
+        // Delete the open copy from the sidebar -> table stays as unsaved work
+        await page.getByRole('button', { name: /Saved Picklists \(\d+\)/ }).click();
+        const item = page.locator(`[data-testid="sidebar-picklist"][data-picklist-name="${name} (copy)"]`);
+        await item.hover();
+        await item.getByTitle('Delete picklist').click();
+        await expect(item).toHaveCount(0);
+        await expect(page.getByTestId('picklist-name')).toHaveText('Unsaved');
+        await expect(page).toHaveURL(/new=true/);
+        await expect(rows(page)).toHaveCount(teams.length);
+        expect((await request.get(`/api/picklists/${copyId}`)).status()).toBe(404);
+
+        // Open the original from the sidebar (confirm discarding the unsaved table)
+        await page.locator(`[data-testid="sidebar-picklist"][data-picklist-name="${name}"]`).click();
+        await expect(page).toHaveURL(new RegExp(`id=${id}`));
+        await expect(page.getByTestId('picklist-name')).toHaveText(name);
+    });
+});
