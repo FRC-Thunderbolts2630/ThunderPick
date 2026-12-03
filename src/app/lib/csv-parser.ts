@@ -18,8 +18,21 @@ export const getFieldValue = (row: CSVRowData, fieldName: string): number | stri
     return match ? row[match] : undefined;
 };
 
-/** Split CSV text into rows of cells. Handles quoted fields, escaped quotes, CRLF and a BOM. */
-export const splitCSV = (text: string): string[][] => {
+export type Delimiter = ',' | '\t' | ';';
+
+/**
+ * Pick the column separator from the header line: tab for data copied out of a
+ * spreadsheet (Excel, Google Sheets, Numbers), ';' for European-style CSV, else ','.
+ */
+export const detectDelimiter = (text: string): Delimiter => {
+    const header = text.replace(/^\uFEFF/, '').split(/\r?\n/).find(l => l.trim() !== '') ?? '';
+    if (header.includes('\t')) return '\t';
+    const count = (ch: string) => header.split(ch).length - 1;
+    return count(';') > count(',') ? ';' : ',';
+};
+
+/** Split delimited text into rows of cells. Handles quoted fields, escaped quotes, CRLF and a BOM. */
+export const splitCSV = (text: string, delimiter: Delimiter = detectDelimiter(text)): string[][] => {
     const rows: string[][] = [];
     let row: string[] = [];
     let cell = '';
@@ -37,7 +50,7 @@ export const splitCSV = (text: string): string[][] => {
             }
         } else if (ch === '"') {
             inQuotes = true;
-        } else if (ch === ',') {
+        } else if (ch === delimiter) {
             row.push(cell); cell = '';
         } else if (ch === '\n' || ch === '\r') {
             if (ch === '\r' && src[i + 1] === '\n') i++;
@@ -68,6 +81,8 @@ export interface ParsedCSV {
     fields: string[];
     /** Number of data rows that were dropped (bad/duplicate team number). */
     skipped: number;
+    /** Column separator that was detected. */
+    delimiter: Delimiter;
 }
 
 /**
@@ -78,9 +93,10 @@ export interface ParsedCSV {
  * - Header names that would collide on their storage key get a numeric suffix.
  */
 export const parseCSV = (csvText: string): ParsedCSV => {
-    const rows = splitCSV(csvText);
+    const delimiter = detectDelimiter(csvText);
+    const rows = splitCSV(csvText, delimiter);
     if (rows.length < 2) {
-        throw new Error("CSV must have a header row and at least one data row");
+        throw new Error("Needs a header row and at least one row of team data");
     }
 
     const headers = rows[0];
@@ -88,7 +104,7 @@ export const parseCSV = (csvText: string): ParsedCSV => {
     let teamIndex = lower.indexOf('team number');
     if (teamIndex === -1) teamIndex = lower.indexOf('team');
     if (teamIndex === -1) {
-        throw new Error("CSV must have a 'Team Number' or 'Team' column");
+        throw new Error("Needs a 'Team' or 'Team Number' column in the header row");
     }
 
     // Columns to import as metrics, with unique display names / keys.
@@ -131,5 +147,6 @@ export const parseCSV = (csvText: string): ParsedCSV => {
         data,
         fields: [...STRUCTURAL_FIELDS, ...metricColumns.map(c => c.name)],
         skipped,
+        delimiter,
     };
 };

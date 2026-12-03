@@ -1,9 +1,11 @@
 import { test, expect } from '@playwright/test';
 import { CSVRowData } from '../src/app/lib/types';
 import {
-    addComputedColumn, apiGet, cell, cleanupQaPicklists, createPicklistFromCsv, header, keyboardDrag,
-    loadFixture, num, orderInput, qaName, row, rows, sortedBy, teamOrder, trackConsoleErrors, uploadCsv, waitForSaved,
+    addComputedColumn, apiGet, cell, cleanupQaPicklists, createPicklistFromCsv, createPicklistFromPaste, fixture,
+    fixtureAsTsv, fmt, header, keyboardDrag, loadFixture, metricFields, num, orderInput, qaName, row, rows, sortedBy,
+    teamOrder, trackConsoleErrors, uploadCsv, waitForSaved,
 } from './helpers';
+import fs from 'fs';
 
 // Core UI flows, driven by the real 2026 scouting export (e2e/fixtures/season-2026.csv).
 // Expected values are computed from the file, so a newer export can replace it.
@@ -84,26 +86,76 @@ test.describe('Create, save and reopen', () => {
         expect(orderOf((await apiGet(request, id)).data, target)).toBe(1);
     });
 
-    test('new picklist page starts empty', async ({ page }) => {
+    test('picklist page with nothing open offers to create one', async ({ page }) => {
         await page.goto('/picklist?new=true');
-        await expect(page.getByRole('heading', { name: 'No Data Loaded' })).toBeVisible();
+        await expect(page.getByRole('heading', { name: 'No picklist open' })).toBeVisible();
+        await page.getByRole('button', { name: 'Create picklist' }).click();
+        await expect(page.getByRole('heading', { name: 'New Picklist' })).toBeVisible();
     });
 });
 
-test.describe('CSV parsing edge cases and unsaved drafts', () => {
-    test('quoted values, frc-prefixed teams, duplicate/bad rows, colliding headers, draft restore', async ({ page }) => {
-        await page.goto('/picklist?new=true');
-        await uploadCsv(page, 'edge-cases.csv');
+test.describe('Create from pasted data', () => {
+    test('paste a spreadsheet copy (tab-separated) -> picklist created directly with the same data as the CSV', async ({ page, request }) => {
+        const tsv = fixtureAsTsv(DATA);
+        expect(tsv.split('\n')[0]).toContain('\t');
+        const id = await createPicklistFromPaste(page, tsv, qaName('paste-tsv'));
 
-        // Close the name dialog -> unsaved table
-        await expect(page.getByRole('heading', { name: 'Name Your Picklist' })).toBeVisible();
-        await page.getByRole('button', { name: 'Close' }).click();
-        await expect(page.getByTestId('picklist-name')).toHaveText('Unsaved');
+        await expect(rows(page)).toHaveCount(teams.length);
+        await expect.poll(() => teamOrder(page)).toEqual(teams);
+        const saved = await apiGet(request, id);
+        expect(saved.fields).toEqual(S.fields);
+        expect(saved.data).toEqual(S.data); // identical to uploading the CSV file
+        const r = S.data[teams.length - 1];
+        for (const f of metricFields(S.fields)) await expect(cell(page, r.teamNumber, f)).toHaveText(fmt(f, r[f.toLowerCase().replace(/\s+/g, '')] as number));
+    });
+
+    test('preview before creating; CSV text works; bad data is rejected', async ({ page }) => {
+        await page.goto('/');
+        await page.getByRole('button', { name: 'Create New Picklist' }).click();
+        const create = page.getByRole('button', { name: 'Create Picklist' });
+        await page.locator('#newPicklistName').fill(qaName('paste-preview'));
+        const box = page.getByLabel('Paste team data');
+
+        // values copied as "0.0" with a trailing blank line, like a real spreadsheet copy
+        await box.fill('Team\tRank\tEpa Total Points\n7457\t1\t213.7\n1678\t2\t0.0\n\n');
+        await expect(page.getByTestId('data-preview')).toContainText('2 teams · 3 columns · separator: tab');
+        await expect(create).toBeEnabled();
+
+        // comma-separated text is detected too
+        await box.fill(fs.readFileSync(fixture(DATA), 'utf8'));
+        await expect(page.getByTestId('data-preview')).toContainText(`${teams.length} teams · ${S.fields.length - 1} columns · separator: comma`);
+
+        // no Team column -> clear error, cannot create
+        await box.fill('Name\tEPA\nAlpha\t12\n');
+        await expect(page.getByTestId('data-preview')).toContainText("Needs a 'Team' or 'Team Number' column");
+        await expect(create).toBeDisabled();
+
+        // header only -> cannot create
+        await box.fill('Team\tEPA\n');
+        await expect(create).toBeDisabled();
+
+        // the name is required too
+        await box.fill('Team\tEPA\n7457\t1\n');
+        await page.locator('#newPicklistName').fill('');
+        await expect(create).toBeDisabled();
+    });
+});
+
+test.describe('CSV parsing edge cases', () => {
+    test('quoted values, frc-prefixed teams, duplicate/bad rows, colliding headers', async ({ page }) => {
+        await page.goto('/');
+        await page.getByRole('button', { name: 'Create New Picklist' }).click();
+        await page.locator('#newPicklistName').fill(qaName('edge'));
+        await page.getByRole('tab', { name: 'Upload file' }).click();
+        await page.getByLabel('Upload data file').setInputFiles(fixture('edge-cases.csv'));
+        await expect(page.getByTestId('data-preview')).toContainText('4 teams');
+        await expect(page.getByTestId('data-preview')).toContainText('2 row(s) skipped');
+        await page.getByRole('button', { name: 'Create Picklist' }).click();
+        await expect(page).toHaveURL(/\/picklist\?id=/);
 
         // 7457, 1678 ("1678" quoted), frc2481, "FRC 694"; "abc" and duplicate 7457 skipped
         await expect.poll(() => teamOrder(page)).toEqual([7457, 1678, 2481, 694]);
         await expect(row(page, 2481).getByTestId('team-number')).toHaveText('2481');
-        await expect(page.getByText('2 row(s) skipped')).toBeVisible();
 
         // "Team" name column ignored, colliding AutoEPA renamed, quoted text intact
         await expect(header(page, 'Auto EPA')).toBeVisible();
@@ -122,7 +174,8 @@ test.describe('CSV parsing edge cases and unsaved drafts', () => {
         await header(page, 'Climb %').click(); // asc
         await expect.poll(async () => (await teamOrder(page)).at(-1)).toBe(1678);
 
-        // Unsaved draft survives a reload
+        // Saved, survives a reload
+        await waitForSaved(page);
         await page.reload();
         await expect(rows(page)).toHaveCount(4);
         await expect(cell(page, 7457, 'Climb Score')).toHaveText('8.00');
@@ -315,7 +368,7 @@ test.describe('Team collaboration', () => {
         await other.context().close();
     });
 
-    test('picklist deleted by a teammate while editing: no retry loop, table kept, saved as new', async ({ page, request }) => {
+    test('picklist deleted by a teammate while editing: no retry loop, table kept as a draft, saved as new', async ({ page, request }) => {
         const name = qaName('deleted');
         const id = await createPicklistFromCsv(page, DATA, name);
         const target = teams[2];
@@ -338,6 +391,13 @@ test.describe('Team collaboration', () => {
         await page.waitForTimeout(7000); // the old behaviour retried every 6s
         expect(puts, 'autosave kept retrying after the picklist was deleted').toBe(1);
 
+        // the kept table is an unsaved draft that survives a reload
+        await page.reload();
+        await expect(rows(page)).toHaveCount(teams.length);
+        await expect(page.getByTestId('picklist-name')).toHaveText('Unsaved');
+        await expect(orderInput(page, target)).toHaveValue('1');
+        await page.getByRole('button', { name: 'Save to team' }).click();
+        await page.locator('#picklistName').fill(name);
         await page.getByRole('button', { name: 'Save Picklist', exact: true }).click();
         await expect(page.getByTestId('picklist-name')).toHaveText(name);
         await expect(page).toHaveURL(/\/picklist\?id=[0-9a-f-]{36}/);
@@ -371,7 +431,7 @@ test.describe('Team collaboration', () => {
         await item.getByTitle('Delete picklist').click();
         await expect(item).toHaveCount(0);
         await expect(page.getByTestId('picklist-name')).toHaveText('Unsaved');
-        await expect(page).toHaveURL(/new=true/);
+        await expect.poll(() => new URL(page.url()).searchParams.get('id')).toBeNull();
         await expect(rows(page)).toHaveCount(teams.length);
         expect((await request.get(`/api/picklists/${copyId}`)).status()).toBe(404);
 

@@ -31,22 +31,32 @@ function sortRows(data: CSVRowData[], sortOrder: string, sortDirection: SortDire
     return [...sorted, ...blacklisted];
 }
 
-/** Find a numeric column whose key contains all the given words (e.g. teleop + coral). */
-function findMetricKey(row: CSVRowData | undefined, words: string[]): string | undefined {
-    if (!row) return undefined;
-    return Object.keys(row).find(k => {
-        const lower = k.toLowerCase();
-        return words.every(w => lower.includes(w));
-    });
+/** Team with the highest numeric value in the given column (0 if the column is missing). */
+function bestBy(rows: CSVRowData[], field: string): number {
+    let best: CSVRowData | null = null;
+    let bestValue = -Infinity;
+    for (const row of rows) {
+        const v = getFieldValue(row, field);
+        if (typeof v !== 'number') continue;
+        if (v > bestValue) { best = row; bestValue = v; }
+    }
+    return best?.teamNumber ?? 0;
 }
 
-function bestBy(rows: CSVRowData[], key: string | undefined): number {
-    if (!key) return 0;
+const RELIABILITY_FIELDS = ['Robot No Show', 'Minor Issue', 'Major Issue', 'Robot Stuck'];
+
+/** Team with the fewest problems (sum of the reliability columns); ties go to the better picklist order. */
+function mostReliable(rows: CSVRowData[]): number {
     let best: CSVRowData | null = null;
+    let bestScore = Infinity;
     for (const row of rows) {
-        const v = row[key];
-        if (typeof v !== 'number') continue;
-        if (!best || v > (best[key] as number)) best = row;
+        const values = RELIABILITY_FIELDS.map(f => getFieldValue(row, f)).filter((v): v is number => typeof v === 'number');
+        if (values.length === 0) continue;
+        const score = values.reduce((s, v) => s + v, 0);
+        if (score < bestScore || (score === bestScore && best && row.picklistOrder < best.picklistOrder)) {
+            best = row;
+            bestScore = score;
+        }
     }
     return best?.teamNumber ?? 0;
 }
@@ -57,8 +67,8 @@ export default function Table({
     sortOrder,
     sortDirection = 'desc',
     setBestPick,
-    setBestCoralBot,
-    setBestAlgaeBot,
+    setBestAutoBot,
+    setBestReliableBot,
     onDataChange,
     onColumnSort,
     computedColumns = [],
@@ -71,8 +81,8 @@ export default function Table({
     sortOrder: string,
     sortDirection?: SortDirection,
     setBestPick: (value: CSVRowData) => void,
-    setBestCoralBot: (value: number) => void,
-    setBestAlgaeBot: (value: number) => void,
+    setBestAutoBot: (value: number) => void,
+    setBestReliableBot: (value: number) => void,
     onDataChange: (data: CSVRowData[]) => void,
     onColumnSort?: (columnName: string) => void,
     computedColumns?: ComputedColumn[],
@@ -163,15 +173,15 @@ export default function Table({
         const active = data.filter(r => r.picklistOrder !== BLACKLIST_ORDER);
         if (active.length === 0) {
             setBestPick({ teamNumber: 0, picklistOrder: 0 });
-            setBestCoralBot(0);
-            setBestAlgaeBot(0);
+            setBestAutoBot(0);
+            setBestReliableBot(0);
             return;
         }
         const best = active.reduce((a, b) => b.picklistOrder < a.picklistOrder ? b : a);
         setBestPick(best);
-        setBestCoralBot(bestBy(active, findMetricKey(active[0], ['coral', 'teleop'])) || best.teamNumber);
-        setBestAlgaeBot(bestBy(active, findMetricKey(active[0], ['algae', 'net'])) || best.teamNumber);
-    }, [data, setBestPick, setBestCoralBot, setBestAlgaeBot]);
+        setBestAutoBot(bestBy(active, 'Auto Fuel Only') || best.teamNumber);
+        setBestReliableBot(mostReliable(active) || best.teamNumber);
+    }, [data, setBestPick, setBestAutoBot, setBestReliableBot]);
 
     // Min/max of each numeric column for the heatmap.
     const columnStats = useMemo(() => {

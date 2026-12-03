@@ -7,7 +7,7 @@ const formatMetric = (row: CSVRowData, field: string) => {
     return typeof v === 'number' ? v.toFixed(1) : "—";
 };
 
-export default function Summarizer({ bestPick, bestCoralBot, bestAlgaeBot } : { bestPick: CSVRowData, bestCoralBot: number, bestAlgaeBot: number }) {
+export default function Summarizer({ bestPick, bestAutoBot, bestReliableBot } : { bestPick: CSVRowData, bestAutoBot: number, bestReliableBot: number }) {
     return (
         <div className="relative col-span-3 bg-slate-800 w-full md:w-auto h-[35%] md:h-3/4 self-center rounded-lg mb-1 md:mb-0">
             <div className="grid grid-cols-2 md:grid-cols-3 w-full h-full p-4 md:divide-x md:divide-gray-500/50">
@@ -27,14 +27,14 @@ export default function Summarizer({ bestPick, bestCoralBot, bestAlgaeBot } : { 
                 </div>
                 <div className="hidden md:flex items-center justify-center">
                     <div className="flex flex-col items-start justify-center">
-                        <h1 className={`${rethinkSans.className} antialiased font-extrabold text-lg xl:text-2xl`}>best coral bot</h1>
-                        <h1 className={`${rethinkSans.className} antialiased font-extrabold text-5xl 2xl:text-6xl -mt-1`} style={{ color: '#006400' }} data-testid="best-coral-bot">{bestCoralBot ? bestCoralBot : "—"}</h1>
+                        <h1 className={`${rethinkSans.className} antialiased font-extrabold text-lg xl:text-2xl`}>best auto bot</h1>
+                        <h1 className={`${rethinkSans.className} antialiased font-extrabold text-5xl 2xl:text-6xl -mt-1`} style={{ color: '#006400' }} data-testid="best-auto-bot">{bestAutoBot ? bestAutoBot : "—"}</h1>
                     </div>
                 </div>
                 <div className="hidden md:flex items-center justify-center">
                     <div className="flex flex-col items-start justify-center">
-                        <h1 className={`${rethinkSans.className} antialiased font-extrabold text-lg xl:text-2xl`}>best algae bot</h1>
-                        <h1 className={`${rethinkSans.className} antialiased font-extrabold text-5xl 2xl:text-6xl -mt-1`} style={{ color: '#006400' }} data-testid="best-algae-bot">{bestAlgaeBot ? bestAlgaeBot : "—"}</h1>
+                        <h1 className={`${rethinkSans.className} antialiased font-extrabold text-lg xl:text-2xl`}>best reliable bot</h1>
+                        <h1 className={`${rethinkSans.className} antialiased font-extrabold text-5xl 2xl:text-6xl -mt-1`} style={{ color: '#006400' }} data-testid="best-reliable-bot">{bestReliableBot ? bestReliableBot : "—"}</h1>
                     </div>
                 </div>
             </div>
