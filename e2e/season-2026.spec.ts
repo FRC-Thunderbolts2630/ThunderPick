@@ -2,8 +2,8 @@ import { test, expect, Page } from '@playwright/test';
 import { getFieldValue } from '../src/app/lib/csv-parser';
 import { CSVRowData } from '../src/app/lib/types';
 import {
-    addComputedColumn, apiGet, byTeam, cell, cleanupQaPicklists, createPicklistFromCsv, fmt, header,
-    keyboardDrag, loadFixture, metricFields, num, orderInput, qaName, row, rows, sortedBy, teamOrder,
+    addComputedColumn, apiGet, byTeam, cell, cleanupQaPicklists, createPicklistFromCsv, expectedSummary,
+    expectSummaryCards, fmt, header, keyboardDrag, loadFixture, metricFields, num, orderInput, qaName, row, rows, sortedBy, teamOrder,
     trackConsoleErrors, uploadCsv, waitForSaved, fixtureAsTsv,
 } from './helpers';
 
@@ -80,15 +80,9 @@ test.describe('2026 season data (74 teams)', () => {
         await expectBlacklisted(page, noShow, true);
         await expect(page.locator('[data-testid="table-row"][data-blacklisted="true"]')).toHaveCount(noShow.length);
         const firstActive = base.data.find(r => !noShow.includes(r.teamNumber))!.teamNumber;
-        await expect(page.getByTestId('best-pick')).toHaveText(String(firstActive));
-        // best auto bot = most Auto Fuel Only; best reliable bot = fewest issues, ties -> best picklist order
-        const activeRows = base.data.filter(r => !noShow.includes(r.teamNumber));
-        const bestAuto = activeRows.reduce((a, b) => num(b, 'Auto Fuel Only') > num(a, 'Auto Fuel Only') ? b : a).teamNumber;
-        const issues = (r: CSVRowData) => ['Robot No Show', 'Minor Issue', 'Major Issue', 'Robot Stuck'].reduce((s, f) => s + num(r, f), 0);
-        const bestReliable = activeRows.reduce((a, b) =>
-            issues(b) < issues(a) || (issues(b) === issues(a) && b.picklistOrder < a.picklistOrder) ? b : a).teamNumber;
-        await expect(page.getByTestId('best-auto-bot')).toHaveText(String(bestAuto));
-        await expect(page.getByTestId('best-reliable-bot')).toHaveText(String(bestReliable));
+        // summary cards skip the teams the rule blacklisted
+        const ruled = base.data.map(r => (noShow.includes(r.teamNumber) ? { ...r, picklistOrder: 999 } : r));
+        await expectSummaryCards(page, ruled);
 
         // --- bulk picklist work: drag from far down, type an order, persist ---
         await header(page, 'Picklist Order').click();
@@ -98,7 +92,7 @@ test.describe('2026 season data (74 teams)', () => {
         await keyboardDrag(page, mover, -20);
         await expect.poll(async () => (await teamOrder(page))[0]).toBe(mover);
         await expect(orderInput(page, mover)).toHaveValue('1');
-        await expect(page.getByTestId('best-pick')).toHaveText(String(mover));
+        await expectSummaryCards(page, ruled); // reordering doesn't move the cards
         const typed = visible[30];
         await orderInput(page, typed).fill('2');
         await orderInput(page, typed).press('Enter');
@@ -215,10 +209,8 @@ test.describe('2026 season data (74 teams)', () => {
         const maxActive = Math.max(...Array.from(snapOrders.values()).filter(o => o !== 999));
         expect(savedByTeam.get(12345)!.picklistOrder).toBe(maxActive + 1);
 
-        // best pick = lowest order among active teams
-        const active = saved.data.filter((r: CSVRowData) => r.picklistOrder !== 999);
-        const best = active.reduce((a: CSVRowData, b: CSVRowData) => (b.picklistOrder < a.picklistOrder ? b : a));
-        await expect(page.getByTestId('best-pick')).toHaveText(String(best.teamNumber));
+        // summary cards follow the updated numbers and the blacklist
+        await expectSummaryCards(page, saved.data);
 
         // reload shows the same state
         await page.reload();
@@ -234,5 +226,61 @@ test.describe('2026 season data (74 teams)', () => {
         const again = await apiGet(request, id);
         expect(again.fields).toEqual(saved.fields);
         expect(again.data).toHaveLength(saved.data.length);
+    });
+
+    test('summary cards follow the data, not the picklist order', async ({ page }) => {
+        await createPicklistFromCsv(page, 'season-2026.csv', qaName('season2026-summary'));
+        await expect(rows(page)).toHaveCount(base.data.length);
+        const initial = expectedSummary(base.data);
+        await expectSummaryCards(page, base.data);
+
+        // --- reordering never moves the cards (regression: best reliable bot followed the picklist order) ---
+        await header(page, 'Picklist Order').click();
+        const visible = await teamOrder(page);
+        const winners = [initial.pick, initial.auto, initial.reliable];
+        const mover = visible.slice(40).find(t => !winners.includes(t))!;
+        await keyboardDrag(page, mover, -visible.indexOf(mover));
+        await expect.poll(async () => (await teamOrder(page))[0]).toBe(mover);
+        await expectSummaryCards(page, base.data);
+        // push every winner to the bottom of the list, and pull zero-issue teams to the top
+        for (const [i, team] of Array.from(new Set(winners)).entries()) {
+            await orderInput(page, team).fill(String(70 + i));
+            await orderInput(page, team).press('Enter');
+            await expect(orderInput(page, team)).toHaveValue(String(70 + i));
+            await expectSummaryCards(page, base.data);
+        }
+        const zeroIssue = base.data.filter(r => ['Robot No Show', 'Minor Issue', 'Major Issue', 'Robot Stuck']
+            .every(f => num(r, f) === 0) && !winners.includes(r.teamNumber)).map(r => r.teamNumber);
+        expect(zeroIssue.length).toBeGreaterThan(2); // the data has plenty of ties on reliability
+        for (const team of zeroIssue.slice(-3)) {
+            await orderInput(page, team).fill('1');
+            await orderInput(page, team).press('Enter');
+            await expect(orderInput(page, team)).toHaveValue('1');
+            await expectSummaryCards(page, base.data);
+        }
+        await header(page, 'Picklist Order').click(); // reverse the sort
+        await expectSummaryCards(page, base.data);
+
+        // --- blacklisting a winner moves that card to the next team; un-blacklisting brings it back ---
+        let state = base.data;
+        const blacklisted: number[] = [];
+        for (const card of ['pick', 'auto', 'reliable'] as const) {
+            const team = expectedSummary(state)[card];
+            await page.getByLabel(`Blacklist team ${team}`).check();
+            await expect(row(page, team)).toHaveAttribute('data-blacklisted', 'true');
+            blacklisted.push(team);
+            state = state.map(r => (r.teamNumber === team ? { ...r, picklistOrder: 999 } : r));
+            expect(expectedSummary(state)[card]).not.toBe(team);
+            await expectSummaryCards(page, state);
+        }
+
+        // --- saved and reloaded: same cards ---
+        await waitForSaved(page);
+        await page.reload();
+        await expect(rows(page)).toHaveCount(base.data.length);
+        await expectSummaryCards(page, state);
+
+        for (const team of blacklisted) await page.getByLabel(`Blacklist team ${team}`).uncheck();
+        await expectSummaryCards(page, base.data);
     });
 });

@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { CSVRowData } from '../src/app/lib/types';
 import {
-    addComputedColumn, apiGet, cell, cleanupQaPicklists, createPicklistFromCsv, createPicklistFromPaste, fixture,
+    addComputedColumn, apiGet, cell, cleanupQaPicklists, createPicklistFromCsv, createPicklistFromPaste, expectSummaryCards, fixture,
     fixtureAsTsv, fmt, header, keyboardDrag, loadFixture, metricFields, num, orderInput, qaName, row, rows, sortedBy,
     teamOrder, trackConsoleErrors, uploadCsv, waitForSaved,
 } from './helpers';
@@ -38,7 +38,7 @@ test.describe('Create, save and reopen', () => {
 
         await expect(rows(page)).toHaveCount(teams.length);
         await expect.poll(() => teamOrder(page)).toEqual(teams);
-        await expect(page.getByTestId('best-pick')).toHaveText(String(teams[0]));
+        await expectSummaryCards(page, S.data);
 
         // stored in the database
         const saved = await apiGet(request, id);
@@ -223,15 +223,15 @@ test.describe('Table interactions (autosaved)', () => {
         // --- blacklist: best pick updates, order restored after a re-sort ---
         await orderInput(page, t4).fill('5');
         await orderInput(page, t4).press('Enter');
-        await expect(page.getByTestId('best-pick')).toHaveText(String(t1));
+        await expectSummaryCards(page, S.data); // cards come from the data, not the order
         await page.getByLabel(`Blacklist team ${t1}`).check();
         await expect(row(page, t1)).toHaveAttribute('data-blacklisted', 'true');
-        await expect(page.getByTestId('best-pick')).toHaveText(String(t0));
+        await expectSummaryCards(page, S.data.map(r => (r.teamNumber === t1 ? { ...r, picklistOrder: 999 } : r)));
         await header(page, 'Epa Total Points').click(); // re-sort (used to lose the saved order)
         await expect.poll(async () => (await teamOrder(page)).at(-1)).toBe(t1); // blacklisted at the bottom
         await page.getByLabel(`Blacklist team ${t1}`).uncheck();
         await expect(orderInput(page, t1)).toHaveValue('1');
-        await expect(page.getByTestId('best-pick')).toHaveText(String(t1));
+        await expectSummaryCards(page, S.data);
 
         await waitForSaved(page);
         const r = (await apiGet(request, id)).data.find((x: CSVRowData) => x.teamNumber === t1);
