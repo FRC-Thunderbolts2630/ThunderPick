@@ -1,7 +1,7 @@
 'use client';
 
 import TableRow, { DragView } from "@/app/ui/event/table-row";
-import { BLACKLIST_ORDER, ComputedColumn, CSVRowData, SortDirection } from "@/app/lib/types";
+import { BLACKLIST_ORDER, ComputedColumn, CSVRowData, isAvailable, isBlacklisted, isPicked, PICKED_ORDER, SortDirection, statusOf, TeamStatus } from "@/app/lib/types";
 import { fieldKey, getFieldValue } from "@/app/lib/csv-parser";
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, useCallback } from "react";
 import { DragDropContext, Droppable, Draggable, DropResult, DragUpdate, DragStart } from '@hello-pangea/dnd';
@@ -9,7 +9,7 @@ import clsx from 'clsx';
 import {
     ArrowDownIcon, ArrowUpIcon, ArrowUturnLeftIcon, BarsArrowDownIcon, BarsArrowUpIcon, ChevronDownIcon, ChevronUpIcon,
     ClipboardDocumentIcon, HashtagIcon, NoSymbolIcon, PencilSquareIcon, PlusIcon, TrashIcon, VariableIcon,
-    ArrowTopRightOnSquareIcon, ChevronUpDownIcon,
+    ArrowTopRightOnSquareIcon, CheckCircleIcon, ChevronUpDownIcon,
 } from "@heroicons/react/20/solid";
 import { layoutColumns, leadWidth, lowerIsBetter } from "@/app/ui/event/columns";
 import { MenuAnchor, MenuItem, MenuSurface } from "@/app/ui/primitives/menu";
@@ -21,11 +21,12 @@ import { Button } from "@/app/ui/primitives/button";
 
 const isMissing = (v: unknown) => v === undefined || v === null || v === '';
 
-/** Sort rows for display: active teams by the chosen column, blacklisted teams at the bottom. */
+/** Sort rows for display: available teams by the chosen column, then picked, then blacklisted. */
 function sortRows(data: CSVRowData[], sortOrder: string, sortDirection: SortDirection): CSVRowData[] {
     const dir = sortDirection === 'asc' ? 1 : -1;
-    const active = data.filter(r => r.picklistOrder !== BLACKLIST_ORDER);
-    const blacklisted = data.filter(r => r.picklistOrder === BLACKLIST_ORDER);
+    const active = data.filter(isAvailable);
+    const picked = data.filter(isPicked);
+    const blacklisted = data.filter(isBlacklisted);
 
     const sorted = [...active].sort((a, b) => {
         const av = getFieldValue(a, sortOrder);
@@ -40,13 +41,14 @@ function sortRows(data: CSVRowData[], sortOrder: string, sortDirection: SortDire
         if (typeof bv === 'number') return 1;
         return String(av).localeCompare(String(bv), undefined, { numeric: true }) * dir;
     });
-    return [...sorted, ...blacklisted];
+    return [...sorted, ...picked, ...blacklisted];
 }
 
 /*
  * Summary cards. They depend only on the data, never on the picklist order:
  *   best pick         = highest Epa Total Points + Tba Opr
  *   best auto bot     = highest Auto Fuel Only
+ *   best teleop bot   = highest Teleop Fuel Only (Epa Teleop Fuel when the data has no Teleop Fuel Only)
  *   best reliable bot = fewest Robot No Show + Minor Issue + Major Issue + Robot Stuck, ties -> best pick score
  * Exact ties go to the lower team number.
  */
@@ -78,6 +80,19 @@ const bestAuto = (rows: CSVRowData[]) => topRow(rows, r => {
     return typeof v === 'number' ? v : undefined;
 }, (a, b) => a > b);
 
+/** Column the Best teleop card ranks by: scouted Teleop Fuel Only, or EPA teleop when it's missing. */
+export function teleopField(rows: CSVRowData[]): string {
+    return rows.some(r => typeof getFieldValue(r, 'Teleop Fuel Only') === 'number') ? 'Teleop Fuel Only' : 'Epa Teleop Fuel';
+}
+
+const bestTeleop = (rows: CSVRowData[]) => {
+    const field = teleopField(rows);
+    return topRow(rows, r => {
+        const v = getFieldValue(r, field);
+        return typeof v === 'number' ? v : undefined;
+    }, (a, b) => a > b);
+};
+
 const mostReliable = (rows: CSVRowData[]) => topRow(rows, r => {
     const issues = sumOf(r, RELIABILITY_FIELDS);
     return issues === undefined ? undefined : { issues, strength: sumOf(r, STRENGTH_FIELDS) ?? 0 };
@@ -98,6 +113,7 @@ const Table = forwardRef<TableHandle, {
     sortDirection?: SortDirection,
     setBestPick: (value: CSVRowData) => void,
     setBestAutoBot: (value: number) => void,
+    setBestTeleopBot: (value: number) => void,
     setBestReliableBot: (value: number) => void,
     onDataChange: (data: CSVRowData[]) => void,
     onColumnSort?: (columnName: string) => void,
@@ -117,6 +133,7 @@ const Table = forwardRef<TableHandle, {
     sortDirection = 'desc',
     setBestPick,
     setBestAutoBot,
+    setBestTeleopBot,
     setBestReliableBot,
     onDataChange,
     onColumnSort,
@@ -167,7 +184,7 @@ const Table = forwardRef<TableHandle, {
     const duplicatePicklistOrders = useMemo(() => {
         const counts = new Map<number, number>();
         data.forEach(r => {
-            if (r.picklistOrder !== BLACKLIST_ORDER) counts.set(r.picklistOrder, (counts.get(r.picklistOrder) || 0) + 1);
+            if (isAvailable(r)) counts.set(r.picklistOrder, (counts.get(r.picklistOrder) || 0) + 1);
         });
         return new Set(Array.from(counts.entries()).filter(([, c]) => c > 1).map(([o]) => o));
     }, [data]);
@@ -183,18 +200,25 @@ const Table = forwardRef<TableHandle, {
         commit(data.map(r => r.teamNumber === teamNumber ? { ...r, [key]: value } : r));
     }, [data, commit]);
 
-    const setBlacklisted = useCallback((teamNumber: number, blacklisted: boolean) => {
-        const maxOrder = data.reduce((m, r) => r.picklistOrder !== BLACKLIST_ORDER ? Math.max(m, r.picklistOrder) : m, 0);
-        commit(data.map(r => {
-            if (r.teamNumber !== teamNumber) return r;
-            if (blacklisted) {
-                if (r.picklistOrder === BLACKLIST_ORDER) return r;
-                return { ...r, _prevPicklistOrder: r.picklistOrder, picklistOrder: BLACKLIST_ORDER };
+    /** Move a team between the picklist, the Picked group and the Blacklisted group. */
+    const setStatus = useCallback((teamNumber: number, status: TeamStatus) => {
+        const maxOrder = data.reduce((m, r) => isAvailable(r) ? Math.max(m, r.picklistOrder) : m, 0);
+        const next = data.map(r => {
+            if (r.teamNumber !== teamNumber || statusOf(r) === status) return r;
+            if (status !== 'available') {
+                const code = status === 'picked' ? PICKED_ORDER : BLACKLIST_ORDER;
+                // Leaving the picklist remembers the position; picked <-> blacklisted keeps it.
+                return isAvailable(r)
+                    ? { ...r, _prevPicklistOrder: r.picklistOrder, picklistOrder: code }
+                    : { ...r, picklistOrder: code };
             }
             const { _prevPicklistOrder, ...rest } = r;
             return { ...rest, picklistOrder: _prevPicklistOrder ?? maxOrder + 1 } as CSVRowData;
-        }));
-    }, [data, commit]);
+        });
+        // Regroup right away: the team moves into (or out of) the Picked / Blacklisted group.
+        setDisplayOrder(sortRows(next, sortOrder, sortDirection).map(r => r.teamNumber));
+        commit(next);
+    }, [data, commit, sortOrder, sortDirection]);
 
     /** Move a row from one display position to another; the visual order becomes the picklist order. */
     const moveRow = useCallback((fromIndex: number, toIndex: number) => {
@@ -204,9 +228,9 @@ const Table = forwardRef<TableHandle, {
         newOrder.splice(toIndex, 0, moved);
         setDisplayOrder(newOrder);
 
-        // The visual order becomes the picklist order (blacklisted teams keep 999).
+        // The visual order becomes the picklist order (picked and blacklisted teams keep their codes).
         const byTeam = new Map(data.map(r => [r.teamNumber, r]));
-        const activeTeams = newOrder.filter(t => byTeam.get(t)?.picklistOrder !== BLACKLIST_ORDER);
+        const activeTeams = newOrder.filter(t => { const r = byTeam.get(t); return !!r && isAvailable(r); });
         if (sortOrder === 'Picklist Order' && sortDirection === 'desc') activeTeams.reverse();
         const rank = new Map(activeTeams.map((t, i) => [t, i + 1]));
         commit(data.map(r => rank.has(r.teamNumber) ? { ...r, picklistOrder: rank.get(r.teamNumber)! } : r));
@@ -224,17 +248,29 @@ const Table = forwardRef<TableHandle, {
     const draggingRef = useRef(false);
 
     // Latest callbacks for toast "Undo" actions (they fire after re-renders).
-    const setBlacklistedRef = useRef(setBlacklisted);
-    setBlacklistedRef.current = setBlacklisted;
+    const setStatusRef = useRef(setStatus);
+    setStatusRef.current = setStatus;
 
-    const toggleBlacklisted = useCallback((teamNumber: number, blacklisted: boolean) => {
-        setBlacklisted(teamNumber, blacklisted);
+    const changeStatus = useCallback((teamNumber: number, status: TeamStatus) => {
+        const row = data.find(r => r.teamNumber === teamNumber);
+        if (!row) return;
+        const previous = statusOf(row);
+        if (previous === status) return;
+        setStatus(teamNumber, status);
+        const message = status === 'picked' ? `Team ${teamNumber} marked as picked.`
+            : status === 'blacklisted' ? `Team ${teamNumber} blacklisted.`
+            : `Team ${teamNumber} returned to the picklist.`;
         toast({
-            type: blacklisted ? 'info' : 'success',
-            message: blacklisted ? `Team ${teamNumber} blacklisted.` : `Team ${teamNumber} restored to the picklist.`,
-            action: { label: 'Undo', onClick: () => setBlacklistedRef.current(teamNumber, !blacklisted) },
+            type: status === 'available' ? 'success' : 'info',
+            message,
+            action: { label: 'Undo', onClick: () => setStatusRef.current(teamNumber, previous) },
         });
-    }, [setBlacklisted, toast]);
+    }, [data, setStatus, toast]);
+
+    const toggleBlacklisted = useCallback((teamNumber: number, blacklisted: boolean) =>
+        changeStatus(teamNumber, blacklisted ? 'blacklisted' : 'available'), [changeStatus]);
+    const togglePicked = useCallback((teamNumber: number, picked: boolean) =>
+        changeStatus(teamNumber, picked ? 'picked' : 'available'), [changeStatus]);
 
     const onSelect = useCallback((team: number) => setSelectedTeam(team), []);
     const onOpenMenu = useCallback((team: number, anchor: MenuAnchor) => setMenu({ team, anchor }), []);
@@ -279,10 +315,10 @@ const Table = forwardRef<TableHandle, {
     const canReorder = sortOrder === 'Picklist Order';
     const indexOf = useCallback((team: number) => rows.findIndex(r => r.teamNumber === team), [rows]);
     const lastActiveIndex = useMemo(() => {
-        for (let i = rows.length - 1; i >= 0; i--) if (rows[i].picklistOrder !== BLACKLIST_ORDER) return i;
+        for (let i = rows.length - 1; i >= 0; i--) if (isAvailable(rows[i])) return i;
         return -1;
     }, [rows]);
-    const activeCount = useMemo(() => data.filter(r => r.picklistOrder !== BLACKLIST_ORDER).length, [data]);
+    const activeCount = useMemo(() => data.filter(isAvailable).length, [data]);
 
     const moveTeam = useCallback((team: number, where: 'top' | 'up' | 'down' | 'bottom' | number) => {
         const from = indexOf(team);
@@ -294,7 +330,7 @@ const Table = forwardRef<TableHandle, {
         else if (where === 'bottom') to = Math.max(0, lastActiveIndex);
         else {
             // Position N = where the N-th team (in screen order, ignoring blacklisted) currently is.
-            const active = rows.map((r, i) => ({ r, i })).filter(x => x.r.picklistOrder !== BLACKLIST_ORDER);
+            const active = rows.map((r, i) => ({ r, i })).filter(x => isAvailable(x.r));
             const n = Math.max(1, Math.min(active.length, where));
             to = active[sortDirection === 'desc' ? active.length - n : n - 1]?.i ?? from;
         }
@@ -320,7 +356,7 @@ const Table = forwardRef<TableHandle, {
         setDragView(c ? { scrollLeft: c.scrollLeft, viewportWidth: c.clientWidth, rowWidth: rowEl?.offsetWidth ?? c.scrollWidth } : null);
         setSelectedTeam(Number(start.draggableId));
         const team = rows[start.source.index];
-        setDropRank(team && team.picklistOrder !== BLACKLIST_ORDER ? previewRank(start.source.index, start.source.index) : null);
+        setDropRank(team && isAvailable(team) ? previewRank(start.source.index, start.source.index) : null);
         if ('vibrate' in navigator) try { navigator.vibrate?.(10); } catch { /* ignore */ }
     };
 
@@ -330,8 +366,9 @@ const Table = forwardRef<TableHandle, {
         const [moved] = order.splice(from, 1);
         order.splice(to, 0, moved);
         const byTeam = new Map(data.map(r => [r.teamNumber, r]));
-        if (byTeam.get(moved)?.picklistOrder === BLACKLIST_ORDER) return null;
-        const active = order.filter(t => byTeam.get(t)?.picklistOrder !== BLACKLIST_ORDER);
+        const movedRow = byTeam.get(moved);
+        if (!movedRow || !isAvailable(movedRow)) return null;
+        const active = order.filter(t => { const r = byTeam.get(t); return !!r && isAvailable(r); });
         if (sortOrder === 'Picklist Order' && sortDirection === 'desc') active.reverse();
         return active.indexOf(moved) + 1;
     };
@@ -343,10 +380,11 @@ const Table = forwardRef<TableHandle, {
 
     // Summary: best pick = lowest picklist order among non-blacklisted teams.
     useEffect(() => {
-        const active = data.filter(r => r.picklistOrder !== BLACKLIST_ORDER);
+        const active = data.filter(isAvailable);
         if (active.length === 0) {
             setBestPick({ teamNumber: 0, picklistOrder: 0 });
             setBestAutoBot(0);
+            setBestTeleopBot(0);
             setBestReliableBot(0);
             return;
         }
@@ -354,8 +392,9 @@ const Table = forwardRef<TableHandle, {
         const best = strongest(active) ?? active.reduce((a, b) => b.picklistOrder < a.picklistOrder ? b : a);
         setBestPick(best);
         setBestAutoBot((bestAuto(active) ?? best).teamNumber);
+        setBestTeleopBot((bestTeleop(active) ?? best).teamNumber);
         setBestReliableBot((mostReliable(active) ?? best).teamNumber);
-    }, [data, setBestPick, setBestAutoBot, setBestReliableBot]);
+    }, [data, setBestPick, setBestAutoBot, setBestTeleopBot, setBestReliableBot]);
 
     // Min/max of each numeric column for the heatmap.
     const columnStats = useMemo(() => {
@@ -385,12 +424,16 @@ const Table = forwardRef<TableHandle, {
         [visibleFields, fields, computedColumns, phone, wide]
     );
 
-    // First blacklisted row of the trailing blacklisted block gets the divider.
-    const blacklistDivider = useMemo(() => {
+    // The first row of the trailing Picked block and of the Blacklisted block get a group divider.
+    const groupDividers = useMemo(() => {
+        const dividers = new Map<number, { kind: 'picked' | 'blacklisted'; count: number }>();
         let start = rows.length;
-        while (start > 0 && rows[start - 1].picklistOrder === BLACKLIST_ORDER) start--;
-        const count = rows.length - start;
-        return count > 0 && start > 0 ? { team: rows[start].teamNumber, count } : count > 0 ? { team: rows[0].teamNumber, count } : null;
+        while (start > 0 && isBlacklisted(rows[start - 1])) start--;
+        if (start < rows.length) dividers.set(rows[start].teamNumber, { kind: 'blacklisted', count: rows.length - start });
+        let pickedStart = start;
+        while (pickedStart > 0 && isPicked(rows[pickedStart - 1])) pickedStart--;
+        if (pickedStart < start) dividers.set(rows[pickedStart].teamNumber, { kind: 'picked', count: start - pickedStart });
+        return dividers;
     }, [rows]);
 
     // Horizontal scroll affordances (left shadow on frozen columns, right fade).
@@ -413,8 +456,8 @@ const Table = forwardRef<TableHandle, {
     }, [columns.length]);
 
     // Keyboard: move the selection and act on the selected team.
-    const keyStateRef = useRef({ rows, selectedTeam, canReorder, moveTeam, toggleBlacklisted, scrollRowIntoView });
-    keyStateRef.current = { rows, selectedTeam, canReorder, moveTeam, toggleBlacklisted, scrollRowIntoView };
+    const keyStateRef = useRef({ rows, selectedTeam, canReorder, moveTeam, toggleBlacklisted, togglePicked, scrollRowIntoView });
+    keyStateRef.current = { rows, selectedTeam, canReorder, moveTeam, toggleBlacklisted, togglePicked, scrollRowIntoView };
     useEffect(() => {
         const onKey = (e: KeyboardEvent) => {
             const s = keyStateRef.current;
@@ -449,7 +492,11 @@ const Table = forwardRef<TableHandle, {
             else if ((key === 'b' || key === 'B') && idx >= 0) {
                 e.preventDefault();
                 const r = s.rows[idx];
-                s.toggleBlacklisted(r.teamNumber, r.picklistOrder !== BLACKLIST_ORDER);
+                s.toggleBlacklisted(r.teamNumber, !isBlacklisted(r));
+            } else if ((key === 'p' || key === 'P') && idx >= 0) {
+                e.preventDefault();
+                const r = s.rows[idx];
+                s.togglePicked(r.teamNumber, !isPicked(r));
             } else if (key === 'Enter' && idx >= 0) {
                 const input = scrollRef.current?.querySelector<HTMLInputElement>(`input[aria-label="Picklist order for team ${s.rows[idx].teamNumber}"]`);
                 if (input) { e.preventDefault(); input.focus(); }
@@ -465,7 +512,7 @@ const Table = forwardRef<TableHandle, {
         const team = menu.team;
         const row = data.find(r => r.teamNumber === team);
         if (!row) return [];
-        const active = row.picklistOrder !== BLACKLIST_ORDER;
+        const active = isAvailable(row);
         const i = indexOf(team);
         const moveDisabled = !active || !canReorder;
         const items: MenuItem[] = [];
@@ -480,9 +527,12 @@ const Table = forwardRef<TableHandle, {
             { label: 'Move to bottom', icon: BarsArrowDownIcon, onSelect: () => moveTeam(team, 'bottom'), disabled: moveDisabled || i >= lastActiveIndex, shortcut: 'Alt+End' },
             { label: 'Move to position…', icon: HashtagIcon, onSelect: () => setMoveToTeam(team), disabled: moveDisabled },
             { type: 'separator' },
-            active
-                ? { label: 'Blacklist team', icon: NoSymbolIcon, onSelect: () => toggleBlacklisted(team, true), danger: true, shortcut: 'B' }
-                : { label: 'Restore to picklist', icon: ArrowUturnLeftIcon, onSelect: () => toggleBlacklisted(team, false), shortcut: 'B' },
+            isPicked(row)
+                ? { label: 'Return to available', icon: ArrowUturnLeftIcon, onSelect: () => togglePicked(team, false), shortcut: 'P' }
+                : { label: 'Mark as picked', icon: CheckCircleIcon, onSelect: () => togglePicked(team, true), shortcut: 'P' },
+            isBlacklisted(row)
+                ? { label: 'Restore to picklist', icon: ArrowUturnLeftIcon, onSelect: () => toggleBlacklisted(team, false), shortcut: 'B' }
+                : { label: 'Blacklist team', icon: NoSymbolIcon, onSelect: () => toggleBlacklisted(team, true), danger: true, shortcut: 'B' },
             { type: 'separator' },
             {
                 label: 'Copy team number', icon: ClipboardDocumentIcon, onSelect: () => {
@@ -493,10 +543,11 @@ const Table = forwardRef<TableHandle, {
                 }
             },
             { label: 'The Blue Alliance', icon: ArrowTopRightOnSquareIcon, onSelect: () => window.open(`https://www.thebluealliance.com/team/${team}`, '_blank', 'noopener') },
+            { label: 'Match13', icon: ArrowTopRightOnSquareIcon, onSelect: () => window.open(`https://www.match13.com/team/${team}`, '_blank', 'noopener') },
             { label: 'Statbotics', icon: ArrowTopRightOnSquareIcon, onSelect: () => window.open(`https://www.statbotics.io/team/${team}`, '_blank', 'noopener') },
         );
         return items;
-    }, [menu, data, indexOf, canReorder, lastActiveIndex, moveTeam, toggleBlacklisted, toast, onColumnSort]);
+    }, [menu, data, indexOf, canReorder, lastActiveIndex, moveTeam, toggleBlacklisted, togglePicked, toast, onColumnSort]);
 
     const menuTeamRow = menu ? data.find(r => r.teamNumber === menu.team) : undefined;
 
@@ -653,6 +704,7 @@ const Table = forwardRef<TableHandle, {
                                                         updatePicklistOrder={updatePicklistOrder}
                                                         updateTextValue={updateTextValue}
                                                         toggleBlacklisted={toggleBlacklisted}
+                                                        togglePicked={togglePicked}
                                                         onOpenMenu={onOpenMenu}
                                                         onSelect={onSelect}
                                                         dragHandleProps={provided.dragHandleProps as unknown as Record<string, unknown>}
@@ -665,7 +717,7 @@ const Table = forwardRef<TableHandle, {
                                                             heatmap,
                                                             dropRank: snapshot.isDragging ? dropRank : null,
                                                             dragView: snapshot.isDragging ? dragView : null,
-                                                            blacklistDivider: blacklistDivider?.team === datum.teamNumber && canReorder ? blacklistDivider.count : null,
+                                                            groupDivider: canReorder ? groupDividers.get(datum.teamNumber) ?? null : null,
                                                         }}
                                                     />
                                                 </div>
@@ -699,8 +751,10 @@ const Table = forwardRef<TableHandle, {
                 title={menu ? (
                     <span className="flex items-center gap-2 normal-case tracking-normal">
                         <span className="font-display text-base font-bold text-fg">Team {menu.team}</span>
-                        {menuTeamRow && (menuTeamRow.picklistOrder === BLACKLIST_ORDER
+                        {menuTeamRow && (isBlacklisted(menuTeamRow)
                             ? <span className="rounded-full bg-danger/15 px-2 py-0.5 text-[11px] font-semibold text-danger">Blacklisted</span>
+                            : isPicked(menuTeamRow)
+                            ? <span className="rounded-full bg-violet-400/15 px-2 py-0.5 text-[11px] font-semibold text-violet-300">Picked</span>
                             : <span className="rounded-full bg-brand/15 px-2 py-0.5 text-[11px] font-semibold text-brand">#{menuTeamRow.picklistOrder} of {activeCount}</span>)}
                     </span>
                 ) : undefined}

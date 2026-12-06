@@ -1,6 +1,7 @@
 import { test, expect, Page } from '@playwright/test';
+import { CSVRowData } from '../src/app/lib/types';
 import {
-    addComputedColumn, apiGet, cleanupQaPicklists, createPicklistFromCsv, orderInput, qaName, row, rows, teamOrder, trackConsoleErrors, waitForSaved,
+    addComputedColumn, apiGet, cleanupQaPicklists, expectSummaryCards, uploadCsv, createPicklistFromCsv, orderInput, qaName, row, rows, teamOrder, trackConsoleErrors, waitForSaved,
 } from './helpers';
 
 /*
@@ -52,6 +53,19 @@ test.describe('Desktop UX', () => {
         await row(page, before[20]).locator('[data-testid="cell"]').nth(1).click({ button: 'right' });
         await page.getByRole('menuitem', { name: /Move up/ }).click();
         await expect.poll(async () => (await teamOrder(page)).indexOf(before[20])).toBe(19);
+
+        // External team links: TBA, Match13, Statbotics (in that order); Match13 opens the team page
+        await openRowMenu(page, before[1]);
+        const links = page.getByRole('menuitem', { name: /The Blue Alliance|Match13|Statbotics/ });
+        await expect(links).toHaveText([/The Blue Alliance/, /Match13/, /Statbotics/]);
+        const opened: string[] = [];
+        await page.context().route(/match13\.com/, route => { opened.push(route.request().url()); return route.abort(); });
+        const [popup] = await Promise.all([
+            page.waitForEvent('popup'),
+            page.getByRole('menuitem', { name: /Match13/ }).click(),
+        ]);
+        await expect.poll(() => opened[0]).toBe(`https://www.match13.com/team/${before[1]}`);
+        await popup.close();
 
         // Picklist orders are contiguous (no duplicates) and saved
         await waitForSaved(page);
@@ -133,6 +147,68 @@ test.describe('Desktop UX', () => {
     });
 });
 
+const PICKED = 998;
+const statusOrder = (team: number) => `[data-testid="table-row"][data-team="${team}"]`;
+
+test.describe('Picked teams', () => {
+    test('toggle next to the team number groups picked teams above blacklisted; undo, P key, cards, reload, Update Data', async ({ page, request }) => {
+        const id = await createPicklistFromCsv(page, DATA, qaName('ux-picked'));
+        await expect(rows(page).first()).toBeVisible();
+        const initial = (await apiGet(request, id)).data as CSVRowData[];
+        const before = await teamOrder(page);
+        const [a, b, c, d] = [before[0], before[2], before[4], before[6]];
+
+        // Blacklist one, pick two with the toggle: order = available, Picked, Blacklisted
+        await page.getByLabel(`Blacklist team ${d}`).check();
+        await page.getByLabel(`Mark team ${a} as picked`).click();
+        await expect(page.getByLabel(`Mark team ${a} as picked`)).toHaveAttribute('aria-pressed', 'true');
+        await page.getByLabel(`Mark team ${b} as picked`).click();
+        await expect(row(page, a)).toHaveAttribute('data-picked', 'true');
+        await expect.poll(async () => (await teamOrder(page)).slice(-3)).toEqual([a, b, d]);
+        await expect(page.getByTestId('picked-divider')).toContainText('2 teams');
+        await expect(page.getByTestId('blacklist-divider')).toContainText('1 team');
+
+        // Summary cards only consider available teams
+        const state = () => initial.map(r => (r.teamNumber === a || r.teamNumber === b ? { ...r, picklistOrder: PICKED }
+            : r.teamNumber === d ? { ...r, picklistOrder: 999 } : r));
+        await expectSummaryCards(page, state());
+
+        // Undo from the toast returns the team to its old place
+        await page.getByLabel(`Mark team ${c} as picked`).click();
+        await expect(row(page, c)).toHaveAttribute('data-picked', 'true');
+        await page.getByRole('status').filter({ hasText: `Team ${c} marked as picked` }).getByRole('button', { name: 'Undo' }).click();
+        await expect(row(page, c)).toHaveAttribute('data-picked', 'false');
+        await expect(orderInput(page, c)).toHaveValue(String(initial.find(r => r.teamNumber === c)!.picklistOrder));
+
+        // P toggles the selected team
+        await row(page, c).locator('[data-testid="cell"]').nth(1).click();
+        await page.keyboard.press('p');
+        await expect(row(page, c)).toHaveAttribute('data-picked', 'true');
+        await page.keyboard.press('p');
+        await expect(row(page, c)).toHaveAttribute('data-picked', 'false');
+
+        // Saved, survives a reload and an Update Data
+        await waitForSaved(page);
+        const saved = (await apiGet(request, id)).data as CSVRowData[];
+        expect(orderOf(saved, a)).toBe(PICKED);
+        expect(orderOf(saved, b)).toBe(PICKED);
+        expect(orderOf(saved, d)).toBe(999);
+        await page.reload();
+        await expect(row(page, a)).toHaveAttribute('data-picked', 'true');
+        await expect.poll(async () => (await teamOrder(page)).slice(-3)).toEqual([a, b, d]);
+        await uploadCsv(page, DATA);
+        await expect(row(page, b)).toHaveAttribute('data-picked', 'true');
+        await expectSummaryCards(page, state());
+
+        // Menu: return to available restores the old position
+        await openRowMenu(page, a);
+        await page.getByRole('menuitem', { name: /Return to available/ }).click();
+        await expect(row(page, a)).toHaveAttribute('data-picked', 'false');
+        await expect(orderInput(page, a)).toHaveValue('1');
+        await expect.poll(async () => (await teamOrder(page))[0]).toBe(a);
+    });
+});
+
 test.describe('Computed column headers', () => {
     // The header also holds the formula icon and edit/delete buttons; a short name
     // used to be squeezed to zero width.
@@ -151,6 +227,33 @@ test.describe('Computed column headers', () => {
 test.describe('Phone (touch)', () => {
     test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
+    test('one tap marks a team picked; the action sheet returns it', async ({ page, request }) => {
+        const id = await createPicklistFromCsv(page, DATA, qaName('ux-phone-picked'));
+        await expect(rows(page).first()).toBeVisible();
+        const before = await teamOrder(page);
+        const team = before[1];
+        const toggle = page.getByRole('button', { name: `Mark team ${team} as picked` });
+        const box = (await toggle.boundingBox())!;
+        expect(box.width).toBeGreaterThanOrEqual(32); // comfortable touch target
+        await toggle.tap();
+        await expect(row(page, team)).toHaveAttribute('data-picked', 'true');
+        await expect.poll(async () => (await apiGet(request, id)).data.find((r: CSVRowData) => r.teamNumber === team).picklistOrder, { timeout: 15_000 }).toBe(PICKED);
+
+        await page.locator(statusOrder(team)).scrollIntoViewIfNeeded();
+        await page.getByRole('button', { name: `Actions for team ${team}` }).tap();
+        await page.getByRole('menuitem', { name: /Return to available/ }).tap();
+        await expect(row(page, team)).toHaveAttribute('data-picked', 'false');
+        await expect.poll(async () => (await teamOrder(page))[1]).toBe(team);
+    });
+
+    test('no column header is cut off', async ({ page }) => {
+        await createPicklistFromCsv(page, DATA, qaName('ux-phone-headers'));
+        await expect(rows(page).first()).toBeVisible();
+        const cut = await page.$$eval('[role="columnheader"] span.line-clamp-2', els =>
+            els.filter(e => e.scrollHeight > e.clientHeight + 1 || e.scrollWidth > e.clientWidth + 1).map(e => e.textContent));
+        expect(cut).toEqual([]);
+    });
+
     test('layout fits, all cards visible, action sheet reorders, swiping rows only scrolls', async ({ page, request }) => {
         const id = await createPicklistFromCsv(page, DATA, qaName('ux-phone'));
         await expect(rows(page).first()).toBeVisible();
@@ -158,7 +261,7 @@ test.describe('Phone (touch)', () => {
         // No sideways page scroll; the table scrolls inside its own container
         const [scrollW, innerW] = await page.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
         expect(scrollW).toBeLessThanOrEqual(innerW);
-        for (const tid of ['best-pick', 'best-auto-bot', 'best-reliable-bot']) await expect(page.getByTestId(tid)).toBeAttached();
+        for (const tid of ['best-pick', 'best-auto-bot', 'best-teleop-bot', 'best-reliable-bot']) await expect(page.getByTestId(tid)).toBeAttached();
 
         // Swipe up on row bodies: the table scrolls, the order doesn't change
         const before = await teamOrder(page);

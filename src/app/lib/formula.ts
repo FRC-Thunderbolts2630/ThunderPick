@@ -1,4 +1,4 @@
-import { BLACKLIST_ORDER, ColumnType, ComputedColumn, CSVRowData } from "./types";
+import { BLACKLIST_ORDER, ColumnType, ComputedColumn, CSVRowData, isAvailable } from "./types";
 import { fieldKey, getFieldValue, STRUCTURAL_FIELDS } from "./csv-parser";
 
 // Only these tokens may appear in a formula once column names are substituted.
@@ -159,7 +159,7 @@ export const applyComputedColumns = (
             if (value === null) delete updated[key];
             else updated[key] = value;
 
-            if (col.type === 'boolean' && col.isBlacklist && value === 'Yes' && updated.picklistOrder !== BLACKLIST_ORDER) {
+            if (col.type === 'boolean' && col.isBlacklist && value === 'Yes' && isAvailable(updated)) {
                 updated._prevPicklistOrder = updated.picklistOrder;
                 updated.picklistOrder = BLACKLIST_ORDER;
             }

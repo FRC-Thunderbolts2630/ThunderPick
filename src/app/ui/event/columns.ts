@@ -18,6 +18,18 @@ export const leadWidth = (phone: boolean) => (phone ? 30 : 40);
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
+/** Characters on the longer line when `name` is split into two lines at the best space. */
+function twoLineChars(name: string): number {
+    const words = name.trim().split(/\s+/);
+    let best = name.length;
+    for (let i = 1; i < words.length; i++) {
+        const a = words.slice(0, i).join(' ').length;
+        const b = words.slice(i).join(' ').length;
+        best = Math.min(best, Math.max(a, b));
+    }
+    return best;
+}
+
 /**
  * Lay out the table columns: frozen Picklist Order + Team (+ Rank on wider
  * screens), then data columns sized from their header so names wrap instead
@@ -39,15 +51,13 @@ export function layoutColumns(fields: string[], computedColumns: ComputedColumn[
 
         let width: number;
         if (kind === 'order') width = phone ? 56 : 104;
-        else if (kind === 'team') width = phone ? 74 : 148;
+        else if (kind === 'team') width = phone ? 100 : 172;
         else if (kind === 'rank') width = phone ? 64 : 76;
         else if (kind === 'text') width = phone ? 220 : 300;
         else {
-            // ~2 lines of header text; long names wrap, numbers always fit.
-            const longestWord = Math.max(...name.split(/\s+/).map(w => w.length));
-            const perLine = Math.ceil(name.length / 2);
-            const chars = Math.max(longestWord, perLine);
-            width = phone ? clamp(chars * 7 + 26, 78, 124) : clamp(chars * 7.4 + 40, 96, 172);
+            // Header wraps to at most 2 lines: size for the longer line of the best word split.
+            const chars = twoLineChars(name);
+            width = phone ? clamp(chars * 6.8 + 36, 78, 150) : clamp(chars * 7.4 + 40, 96, 190);
             // Computed headers also hold the formula icon and the edit/delete buttons;
             // widen them so the name itself stays readable.
             if (computed) width += phone ? 62 : 66;

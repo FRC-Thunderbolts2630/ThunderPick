@@ -127,6 +127,7 @@ export function Toolbar({
     onSubmitQuery,
     matchCount,
     activeCount,
+    pickedCount,
     blacklistedCount,
     columns,
     hidden,
@@ -144,6 +145,7 @@ export function Toolbar({
     onSubmitQuery: (backwards: boolean) => void;
     matchCount: number;
     activeCount: number;
+    pickedCount: number;
     blacklistedCount: number;
     columns: string[];
     hidden: string[];
@@ -194,6 +196,12 @@ export function Toolbar({
                     <span className="w-1.5 h-1.5 rounded-full bg-brand" aria-hidden="true" />
                     <span className="tabular-nums font-semibold text-fg">{activeCount}</span> in picklist
                 </span>
+                {pickedCount > 0 && (
+                    <span className="inline-flex items-center gap-1.5 h-7 rounded-full bg-surface px-2.5 border border-line/[0.06]">
+                        <span className="w-1.5 h-1.5 rounded-full bg-violet-400" aria-hidden="true" />
+                        <span className="tabular-nums font-semibold text-fg">{pickedCount}</span> picked
+                    </span>
+                )}
                 {blacklistedCount > 0 && (
                     <span className="inline-flex items-center gap-1.5 h-7 rounded-full bg-surface px-2.5 border border-line/[0.06]">
                         <span className="w-1.5 h-1.5 rounded-full bg-danger" aria-hidden="true" />
@@ -368,6 +376,7 @@ const SHORTCUTS: [string[], string][] = [
     [['Alt', '↑ ↓'], 'Move selected team up / down'],
     [['Alt', 'Home'], 'Move selected team to the top'],
     [['Alt', 'End'], 'Move selected team to the bottom'],
+    [['P'], 'Mark selected team as picked / available'],
     [['B'], 'Blacklist / restore selected team'],
     [['Enter'], 'Edit selected team’s position'],
     [['Space'], 'On a drag handle: pick up, then ↑ ↓ and Space to drop'],

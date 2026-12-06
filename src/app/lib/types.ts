@@ -10,6 +10,17 @@ export type CSVRowData = {
 };
 
 export const BLACKLIST_ORDER = 999;
+// Teams already chosen by an alliance during selection. Like blacklisted teams they
+// leave the picklist (and keep _prevPicklistOrder so they can return to it).
+export const PICKED_ORDER = 998;
+
+export type TeamStatus = 'available' | 'picked' | 'blacklisted';
+export const isBlacklisted = (r: { picklistOrder: number }) => r.picklistOrder === BLACKLIST_ORDER;
+export const isPicked = (r: { picklistOrder: number }) => r.picklistOrder === PICKED_ORDER;
+/** Still in the picklist: neither picked nor blacklisted. */
+export const isAvailable = (r: { picklistOrder: number }) => !isBlacklisted(r) && !isPicked(r);
+export const statusOf = (r: { picklistOrder: number }): TeamStatus =>
+    isBlacklisted(r) ? 'blacklisted' : isPicked(r) ? 'picked' : 'available';
 
 export type ColumnType = 'numeric' | 'boolean' | 'text';
 

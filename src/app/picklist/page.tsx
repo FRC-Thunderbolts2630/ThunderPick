@@ -6,7 +6,7 @@ import {
 import { useState, useEffect, useMemo, useRef, useCallback, Suspense } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import Table, { TableHandle } from "@/app/ui/event/table";
-import { BLACKLIST_ORDER, ComputedColumn, CSVRowData, PicklistInput, SavedPicklist, SortDirection } from "@/app/lib/types";
+import { ComputedColumn, CSVRowData, isAvailable, isPicked, PicklistInput, SavedPicklist, SortDirection } from "@/app/lib/types";
 import Summarizer from "@/app/ui/event/summarizer";
 import SaveModal from "@/app/ui/event/save-modal";
 import { useToast } from "@/app/ui/primitives/toast";
@@ -78,6 +78,7 @@ function PicklistPage() {
     const [editingColumn, setEditingColumn] = useState<ComputedColumn | null>(null);
     const [bestPick, setBestPick] = useState<CSVRowData>({ teamNumber: 0, picklistOrder: 0 });
     const [bestAutoBot, setBestAutoBot] = useState(0);
+    const [bestTeleopBot, setBestTeleopBot] = useState(0);
     const [bestReliableBot, setBestReliableBot] = useState(0);
 
     const pushToast = useToast();
@@ -407,7 +408,8 @@ function PicklistPage() {
 
     const metricColumns = useMemo(() => csvFields.filter(f => f !== 'Picklist Order' && f !== 'Team'), [csvFields]);
     const visibleFields = useMemo(() => csvFields.filter(f => !hiddenColumns.includes(f)), [csvFields, hiddenColumns]);
-    const activeCount = useMemo(() => csvData.filter(r => r.picklistOrder !== BLACKLIST_ORDER).length, [csvData]);
+    const activeCount = useMemo(() => csvData.filter(isAvailable).length, [csvData]);
+    const pickedCount = useMemo(() => csvData.filter(isPicked).length, [csvData]);
 
     const debouncedQuery = useDebounced(query.trim(), 120);
     const matches = useMemo(() => {
@@ -520,6 +522,7 @@ function PicklistPage() {
                     <Summarizer
                         bestPick={bestPick}
                         bestAutoBot={bestAutoBot}
+                        bestTeleopBot={bestTeleopBot}
                         bestReliableBot={bestReliableBot}
                         data={csvData}
                         onReveal={(team) => tableRef.current?.revealTeam(team)}
@@ -530,7 +533,8 @@ function PicklistPage() {
                         onSubmitQuery={cycleMatch}
                         matchCount={matches.length}
                         activeCount={activeCount}
-                        blacklistedCount={csvData.length - activeCount}
+                        pickedCount={pickedCount}
+                        blacklistedCount={csvData.length - activeCount - pickedCount}
                         columns={metricColumns}
                         hidden={hiddenColumns}
                         onToggleColumn={(c) => setHiddenColumns(prev => prev.includes(c) ? prev.filter(x => x !== c) : [...prev, c])}
@@ -556,6 +560,7 @@ function PicklistPage() {
                             sortDirection={sortDirection}
                             setBestPick={setBestPick}
                             setBestAutoBot={setBestAutoBot}
+                            setBestTeleopBot={setBestTeleopBot}
                             setBestReliableBot={setBestReliableBot}
                             onDataChange={setCSVData}
                             onColumnSort={handleColumnSort}
@@ -640,7 +645,7 @@ function mergeUpdate(current: CSVRowData[], fields: string[], computedColumns: C
         return next;
     });
 
-    const maxOrder = data.reduce((m, r) => r.picklistOrder !== BLACKLIST_ORDER ? Math.max(m, r.picklistOrder) : m, 0);
+    const maxOrder = data.reduce((m, r) => isAvailable(r) ? Math.max(m, r.picklistOrder) : m, 0);
     const addedRows = parsed.data
         .filter(r => !existingTeams.has(r.teamNumber))
         .map((r, i) => ({ ...r, picklistOrder: maxOrder + i + 1 }));
