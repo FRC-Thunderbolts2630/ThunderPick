@@ -1,14 +1,21 @@
 'use client';
 
-import { DocumentArrowUpIcon, ArrowLeftIcon } from "@heroicons/react/24/outline";
-import { rethinkSans } from "@/app/ui/fonts";
+import {
+    ArrowPathIcon, CloudArrowUpIcon, CommandLineIcon, DocumentArrowUpIcon, ExclamationTriangleIcon, FolderOpenIcon, PlusIcon, SparklesIcon,
+} from "@heroicons/react/24/outline";
 import { useState, useEffect, useMemo, useRef, useCallback, Suspense } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
-import Table from "@/app/ui/event/table";
+import Table, { TableHandle } from "@/app/ui/event/table";
 import { BLACKLIST_ORDER, ComputedColumn, CSVRowData, PicklistInput, SavedPicklist, SortDirection } from "@/app/lib/types";
 import Summarizer from "@/app/ui/event/summarizer";
 import SaveModal from "@/app/ui/event/save-modal";
-import Alert from "@/app/ui/alert";
+import { useToast } from "@/app/ui/primitives/toast";
+import { Button } from "@/app/ui/primitives/button";
+import { MenuItem } from "@/app/ui/primitives/menu";
+import { usePersistentState } from "@/app/ui/primitives/use-media";
+import {
+    EmptyState, PicklistSkeleton, SaveState, ShortcutsDialog, SkeletonBody, Toolbar, TopBar, useDebounced, useGlobalShortcuts,
+} from "@/app/ui/event/picklist-chrome";
 import ComputedColumnModal from "@/app/ui/event/computed-column-modal";
 import { fieldKey, ParsedCSV, STRUCTURAL_FIELDS } from "@/app/lib/csv-parser";
 import CreatePicklistModal from "@/app/ui/event/create-picklist-modal";
@@ -67,16 +74,16 @@ function PicklistPage() {
     // UI
     const [modalMode, setModalMode] = useState<ModalMode>(null);
     const [deletedName, setDeletedName] = useState('');
-    const [[alertType, alertMessage, alertId], setAlert] = useState<[string, string, number]>(["", "", 0]);
     const [isComputedColumnModalOpen, setComputedColumnModalOpen] = useState(false);
     const [editingColumn, setEditingColumn] = useState<ComputedColumn | null>(null);
     const [bestPick, setBestPick] = useState<CSVRowData>({ teamNumber: 0, picklistOrder: 0 });
     const [bestAutoBot, setBestAutoBot] = useState(0);
     const [bestReliableBot, setBestReliableBot] = useState(0);
 
+    const pushToast = useToast();
     const setAlertInfo = useCallback(([type, message]: [string, string]) => {
-        setAlert([type, message, Date.now()]);
-    }, []);
+        pushToast({ type: type === 'Error' ? 'error' : 'success', message });
+    }, [pushToast]);
 
     const hasTableData = csvData.length > 0;
 
@@ -383,114 +390,185 @@ function PicklistPage() {
         }
     };
 
-    const saveStatusLabel = (() => {
-        if (!picklist) return null;
-        if (saveStatus === 'saving') return <span className="text-gray-400">Saving…</span>;
-        if (saveStatus === 'conflict') return null; // banner below
-        if (saveStatus === 'error') return (
-            <span className="text-red-400">
-                Save failed{saveError ? `: ${saveError}` : ''} <button className="underline" onClick={() => saveNow()}>Retry</button>
-            </span>
-        );
-        if (isDirty) return <span className="text-gray-400">Unsaved changes…</span>;
-        if (saveStatus === 'saved') return <span className="text-green-500">All changes saved</span>;
-        return null;
+    // ============================================
+    // UI-only state (view preferences, search). Never saved to the database.
+    // ============================================
+    const tableRef = useRef<TableHandle>(null);
+    const searchRef = useRef<HTMLInputElement>(null);
+    const [query, setQuery] = useState('');
+    const [matchCursor, setMatchCursor] = useState(0);
+    const [isShortcutsOpen, setShortcutsOpen] = useState(false);
+    const [heatmap, setHeatmap] = usePersistentState<boolean>('thunderpick_view_heatmap', true);
+    const [compact, setCompact] = usePersistentState<boolean>('thunderpick_view_compact', false);
+    const [hiddenColumns, setHiddenColumns] = usePersistentState<string[]>(
+        hasTableData ? `thunderpick_hidden_cols_${picklist?.id ?? 'draft'}` : null, []
+    );
+    useGlobalShortcuts(searchRef, () => setShortcutsOpen(true));
+
+    const metricColumns = useMemo(() => csvFields.filter(f => f !== 'Picklist Order' && f !== 'Team'), [csvFields]);
+    const visibleFields = useMemo(() => csvFields.filter(f => !hiddenColumns.includes(f)), [csvFields, hiddenColumns]);
+    const activeCount = useMemo(() => csvData.filter(r => r.picklistOrder !== BLACKLIST_ORDER).length, [csvData]);
+
+    const debouncedQuery = useDebounced(query.trim(), 120);
+    const matches = useMemo(() => {
+        if (!debouncedQuery) return [] as number[];
+        const q = debouncedQuery.replace(/^frc/i, '');
+        const hits = csvData.map(r => r.teamNumber).filter(t => String(t).includes(q));
+        const starts = (t: number) => String(t).startsWith(q) ? 0 : 1;
+        return hits.sort((a, b) => starts(a) - starts(b) || a - b);
+    }, [csvData, debouncedQuery]);
+    const matchSet = useMemo(() => new Set(matches), [matches]);
+
+    // Jump to the first match as you type (exact match wins).
+    useEffect(() => {
+        if (matches.length === 0) return;
+        const exact = matches.find(t => String(t) === debouncedQuery);
+        tableRef.current?.revealTeam(exact ?? matches[0]);
+        setMatchCursor(0);
+    }, [matches, debouncedQuery]);
+
+    const cycleMatch = (backwards: boolean) => {
+        if (matches.length === 0) return;
+        const next = (matchCursor + (backwards ? -1 : 1) + matches.length) % matches.length;
+        setMatchCursor(next);
+        tableRef.current?.revealTeam(matches[next]);
+    };
+
+    const openAddColumn = () => { setEditingColumn(null); setComputedColumnModalOpen(true); };
+
+    const saveState: SaveState = (() => {
+        if (!picklist) return 'none';
+        if (saveStatus === 'saving') return 'saving';
+        if (saveStatus === 'conflict') return 'conflict';
+        if (saveStatus === 'error') return 'error';
+        if (isDirty) return 'dirty';
+        if (saveStatus === 'saved') return 'saved';
+        return 'idle';
     })();
 
+    const showSkeleton = !hasTableData && (isLoading || !isReady);
+
+    const menuItems: MenuItem[] = [
+        ...(hasTableData ? [
+            { label: 'Update data', icon: DocumentArrowUpIcon, onSelect: () => setUpdateOpen(true) },
+            { label: 'Add column', icon: PlusIcon, onSelect: openAddColumn },
+        ] : []),
+        ...(!picklist && hasTableData ? [{ label: 'Save to team', icon: CloudArrowUpIcon, onSelect: () => setModalMode('save') }] : []),
+        { label: 'New picklist', icon: SparklesIcon, onSelect: () => setCreateOpen(true) },
+        { type: 'separator' as const },
+        { label: 'Keyboard shortcuts', icon: CommandLineIcon, onSelect: () => setShortcutsOpen(true), shortcut: '?' },
+        { label: 'All picklists', icon: FolderOpenIcon, onSelect: () => { window.location.href = '/'; } },
+    ];
+
     return (
-        <div className="relative flex flex-col items-center justify-start md:justify-center w-screen max-h-screen h-auto md:h-screen overflow-y-hidden">
-            {alertMessage && <Alert key={alertId} color={alertType as "Error" | "Success"} message={alertMessage} />}
-
-            {/* All picklists live on the home page. Full navigation so the unsaved-changes warning can fire. */}
-            <a
-                href="/"
-                className="fixed left-4 top-4 z-50 inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-slate-800/90 border border-green-600/30 text-sm font-semibold text-gray-200 hover:text-white hover:border-green-500/50 hover:bg-slate-700/90 transition-colors shadow-lg"
-            >
-                <ArrowLeftIcon className="w-4 h-4" />
-                All picklists
-            </a>
-
-            {saveStatus === 'conflict' && (
-                <div data-testid="conflict-banner" className="fixed top-16 left-1/2 -translate-x-1/2 z-[60] flex flex-col md:flex-row items-center gap-3 px-5 py-3 rounded-lg bg-amber-900/90 border border-amber-500 text-amber-100 text-sm shadow-xl">
-                    <span>A teammate saved this picklist after you opened it.</span>
-                    <div className="flex gap-2">
-                        <button className="px-3 py-1 rounded bg-slate-700 hover:bg-slate-600" onClick={() => resolveConflict('theirs')}>Load their version</button>
-                        <button className="px-3 py-1 rounded bg-amber-600 hover:bg-amber-500" onClick={() => resolveConflict('mine')}>Overwrite with mine</button>
-                    </div>
-                </div>
-            )}
-
-            <div className="flex flex-col items-center justify-center gap-3 md:gap-4 md:flex-none md:grid md:grid-cols-5 w-4/5 md:w-11/12 h-2/5 md:h-[14%] -mt-1">
-                <div className="flex flex-col items-start justify-center w-full">
-                    <h1 className={`${rethinkSans.className} text-[56px] md:text-7xl font-extrabold`} style={{ color: '#006400' }}>ThunderPick</h1>
-                    <p className="text-sm md:text-base text-gray-400 mt-1">
-                        Picklist: <span data-testid="picklist-name" className={picklist ? "text-green-400 font-semibold" : "text-gray-500"}>{picklist?.name || "Unsaved"}</span>
-                        {!picklist && hasTableData && (
-                            <button className="ml-2 text-green-400 underline" onClick={() => setModalMode('save')}>Save to team</button>
-                        )}
-                    </p>
-                    {saveStatusLabel && <p className="text-xs mt-0.5" data-testid="save-status">{saveStatusLabel}</p>}
-                </div>
-                <div className="flex flex-col items-center justify-center gap-2">
-                    <button
+        <div className="flex flex-col h-dvh overflow-hidden">
+            <TopBar
+                name={picklist?.name ?? null}
+                isSaved={!!picklist}
+                saveState={saveState}
+                saveError={saveError}
+                onRetry={() => saveNow()}
+                busy={isLoading && hasTableData}
+                loading={showSkeleton}
+                primary={
+                    <Button
+                        variant="primary"
                         onClick={() => hasTableData ? setUpdateOpen(true) : setCreateOpen(true)}
                         disabled={isLoading}
                         title={hasTableData
                             ? "Paste or upload newer data to refresh metric values. Picklist order, notes and computed columns are kept; new teams and columns are added."
                             : "Create a picklist by pasting from your spreadsheet or uploading a CSV"
                         }
-                        className="flex items-center gap-2 px-4 py-2 text-white font-semibold rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed bg-[#006400] enabled:hover:bg-[#228B22]"
+                        className="px-3 sm:px-4"
+                        aria-label={hasTableData ? 'Update Data' : 'New Picklist'}
                     >
-                        <DocumentArrowUpIcon className="w-5 h-5" />
-                        <span>{hasTableData ? 'Update Data' : 'New Picklist'}</span>
-                    </button>
+                        {hasTableData ? <ArrowPathIcon className="w-4 h-4" /> : <PlusIcon className="w-4 h-4" />}
+                        <span className="hidden sm:inline">{hasTableData ? 'Update Data' : 'New Picklist'}</span>
+                        <span className="sm:hidden" aria-hidden="true">{hasTableData ? 'Update' : 'New'}</span>
+                    </Button>
+                }
+                menuItems={menuItems}
+            />
+
+            {!picklist && hasTableData && (
+                <div className="shrink-0 flex items-center gap-3 px-4 sm:px-5 py-2 bg-warn/[0.07] border-b border-warn/20 text-sm">
+                    <CloudArrowUpIcon className="w-4 h-4 shrink-0 text-warn" aria-hidden="true" />
+                    <span className="flex-1 text-fg-muted">This table isn&apos;t saved to your team yet. It&apos;s kept in this browser only.</span>
+                    <button className="shrink-0 font-semibold text-warn hover:underline" onClick={() => setModalMode('save')}>Save to team</button>
                 </div>
-                <Summarizer
-                    bestPick={bestPick}
-                    bestAutoBot={bestAutoBot}
-                    bestReliableBot={bestReliableBot}
-                />
-            </div>
-            <div className="w-[95vw] md:w-11/12 h-[42%] md:h-[72%] mt-5 md:mt-6 ml-[5vw] md:ml-0">
-                {!hasTableData ? (
-                    <div className="flex flex-col items-center justify-center h-full border-2 border-dashed border-gray-600 rounded-xl bg-slate-800/30">
-                        <DocumentArrowUpIcon className="w-24 h-24 text-gray-500 mb-6" />
-                        <h2 className="text-2xl font-bold text-white mb-2">
-                            {isLoading || !isReady ? 'Loading picklist…' : 'No picklist open'}
-                        </h2>
-                        {!isLoading && isReady && (
-                            <>
-                                <p className="text-gray-400 mb-6 text-center px-4">
-                                    Create one by pasting from your scouting spreadsheet or uploading a CSV, or open one from the list of all picklists.
-                                </p>
-                                <button
-                                    onClick={() => setCreateOpen(true)}
-                                    className="px-6 py-3 bg-green-600 hover:bg-green-700 text-white font-semibold rounded-lg transition-colors cursor-pointer"
-                                >
-                                    Create picklist
-                                </button>
-                            </>
-                        )}
+            )}
+
+            {saveStatus === 'conflict' && (
+                <div data-testid="conflict-banner" role="alert" className="shrink-0 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 px-4 sm:px-5 py-2.5 bg-warn/10 border-b border-warn/30 text-sm">
+                    <span className="flex items-center gap-2 flex-1 text-fg">
+                        <ExclamationTriangleIcon className="w-4 h-4 shrink-0 text-warn" aria-hidden="true" />
+                        A teammate saved this picklist after you opened it.
+                    </span>
+                    <div className="flex gap-2">
+                        <Button size="sm" variant="secondary" onClick={() => resolveConflict('theirs')}>Load their version</Button>
+                        <Button size="sm" variant="primary" className="!bg-warn hover:!bg-amber-300" onClick={() => resolveConflict('mine')}>Overwrite with mine</Button>
                     </div>
-                ) : (
-                    <Table
-                        key={picklist?.id ?? 'unsaved'}
+                </div>
+            )}
+
+            {showSkeleton ? (
+                <SkeletonBody />
+            ) : !hasTableData ? (
+                <EmptyState onCreate={() => setCreateOpen(true)} />
+            ) : (
+                <main className="flex-1 min-h-0 flex flex-col gap-3 px-4 sm:px-5 pt-3 sm:pt-4 pb-3 sm:pb-4 animate-fade-in">
+                    <Summarizer
+                        bestPick={bestPick}
+                        bestAutoBot={bestAutoBot}
+                        bestReliableBot={bestReliableBot}
                         data={csvData}
-                        fields={csvFields}
-                        sortOrder={sortOrder}
-                        sortDirection={sortDirection}
-                        setBestPick={setBestPick}
-                        setBestAutoBot={setBestAutoBot}
-                        setBestReliableBot={setBestReliableBot}
-                        onDataChange={setCSVData}
-                        onColumnSort={handleColumnSort}
-                        computedColumns={computedColumns}
-                        onDeleteComputedColumn={handleDeleteComputedColumn}
-                        onEditComputedColumn={handleEditComputedColumn}
-                        onAddColumn={() => { setEditingColumn(null); setComputedColumnModalOpen(true); }}
+                        onReveal={(team) => tableRef.current?.revealTeam(team)}
                     />
-                )}
-            </div>
+                    <Toolbar
+                        query={query}
+                        onQuery={setQuery}
+                        onSubmitQuery={cycleMatch}
+                        matchCount={matches.length}
+                        activeCount={activeCount}
+                        blacklistedCount={csvData.length - activeCount}
+                        columns={metricColumns}
+                        hidden={hiddenColumns}
+                        onToggleColumn={(c) => setHiddenColumns(prev => prev.includes(c) ? prev.filter(x => x !== c) : [...prev, c])}
+                        onShowAllColumns={() => setHiddenColumns([])}
+                        heatmap={heatmap}
+                        onHeatmap={setHeatmap}
+                        compact={compact}
+                        onCompact={setCompact}
+                        onAddColumn={openAddColumn}
+                        searchRef={searchRef}
+                    />
+                    <div className="flex-1 min-h-0 -mx-4 sm:mx-0 sm:rounded-2xl border-y sm:border border-line/[0.08] bg-surface overflow-hidden">
+                        <Table
+                            ref={tableRef}
+                            key={picklist?.id ?? 'unsaved'}
+                            data={csvData}
+                            fields={csvFields}
+                            visibleFields={visibleFields}
+                            heatmap={heatmap}
+                            compact={compact}
+                            highlightTeams={matchSet}
+                            sortOrder={sortOrder}
+                            sortDirection={sortDirection}
+                            setBestPick={setBestPick}
+                            setBestAutoBot={setBestAutoBot}
+                            setBestReliableBot={setBestReliableBot}
+                            onDataChange={setCSVData}
+                            onColumnSort={handleColumnSort}
+                            computedColumns={computedColumns}
+                            onDeleteComputedColumn={handleDeleteComputedColumn}
+                            onEditComputedColumn={handleEditComputedColumn}
+                            onAddColumn={openAddColumn}
+                        />
+                    </div>
+                </main>
+            )}
+
+            {isShortcutsOpen && <ShortcutsDialog onClose={() => setShortcutsOpen(false)} />}
 
             {modalMode && (
                 <SaveModal
@@ -510,7 +588,7 @@ function PicklistPage() {
                     preview={(parsed) => {
                         const r = previewUpdate(parsed);
                         return (
-                            <p className="text-xs text-gray-300" data-testid="update-preview">
+                            <p className="text-xs text-fg-muted" data-testid="update-preview">
                                 {r.updatedTeams} teams updated · {r.addedTeams} new team(s) · {r.addedFields.length} new column(s)
                                 {r.missingTeams > 0 && <> · {r.missingTeams} team(s) not in this data (kept as-is)</>}
                             </p>
@@ -596,7 +674,7 @@ function toInput(
 
 export default function Page() {
     return (
-        <Suspense fallback={<div className="min-h-screen bg-[#0d111b] flex items-center justify-center"><p className="text-white">Loading...</p></div>}>
+        <Suspense fallback={<PicklistSkeleton />}>
             <PicklistPage />
         </Suspense>
     );

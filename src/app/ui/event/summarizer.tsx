@@ -1,44 +1,106 @@
+'use client';
+
+import clsx from "clsx";
+import { BoltIcon, ShieldCheckIcon, TrophyIcon } from "@heroicons/react/24/outline";
 import { CSVRowData } from "@/app/lib/types";
 import { getFieldValue } from "@/app/lib/csv-parser";
-import { rethinkSans } from "@/app/ui/fonts";
 
-const formatMetric = (row: CSVRowData, field: string) => {
-    const v = getFieldValue(row, field);
-    return typeof v === 'number' ? v.toFixed(1) : "—";
+const metric = (row: CSVRowData | undefined, field: string, digits = 1) => {
+    const v = row ? getFieldValue(row, field) : undefined;
+    return typeof v === 'number' ? v.toFixed(digits) : '—';
 };
 
-export default function Summarizer({ bestPick, bestAutoBot, bestReliableBot } : { bestPick: CSVRowData, bestAutoBot: number, bestReliableBot: number }) {
+const issues = (row: CSVRowData | undefined) => {
+    if (!row) return '—';
+    const vals = ['Robot No Show', 'Minor Issue', 'Major Issue', 'Robot Stuck'].map(f => getFieldValue(row, f)).filter((v): v is number => typeof v === 'number');
+    return vals.length ? vals.reduce((a, b) => a + b, 0).toFixed(1) : '—';
+};
+
+type Card = {
+    key: string;
+    label: string;
+    team: number;
+    testId: string;
+    icon: React.ComponentType<{ className?: string }>;
+    accent: string;
+    stats: { label: string; value: string }[];
+};
+
+/** Three "who's best" cards. Clicking one jumps to that team in the table. */
+export default function Summarizer({
+    bestPick,
+    bestAutoBot,
+    bestReliableBot,
+    data = [],
+    onReveal,
+}: {
+    bestPick: CSVRowData,
+    bestAutoBot: number,
+    bestReliableBot: number,
+    data?: CSVRowData[],
+    onReveal?: (team: number) => void,
+}) {
+    const byTeam = (t: number) => data.find(r => r.teamNumber === t);
+    const autoRow = byTeam(bestAutoBot);
+    const reliableRow = byTeam(bestReliableBot);
+
+    const cards: Card[] = [
+        {
+            key: 'pick', label: 'Best pick', team: bestPick.teamNumber, testId: 'best-pick', icon: TrophyIcon,
+            accent: 'from-brand/25 text-brand',
+            stats: [{ label: 'EPA', value: metric(bestPick, 'Epa Total Points') }, { label: 'OPR', value: metric(bestPick, 'Tba Opr') }],
+        },
+        {
+            key: 'auto', label: 'Best auto', team: bestAutoBot, testId: 'best-auto-bot', icon: BoltIcon,
+            accent: 'from-info/25 text-info',
+            stats: [{ label: 'Auto fuel', value: metric(autoRow, 'Auto Fuel Only') }],
+        },
+        {
+            key: 'reliable', label: 'Most reliable', team: bestReliableBot, testId: 'best-reliable-bot', icon: ShieldCheckIcon,
+            accent: 'from-warn/25 text-warn',
+            stats: [{ label: 'Issues', value: issues(reliableRow) }],
+        },
+    ];
+
     return (
-        <div className="relative col-span-3 bg-slate-800 w-full md:w-auto h-[35%] md:h-3/4 self-center rounded-lg mb-1 md:mb-0">
-            <div className="grid grid-cols-2 md:grid-cols-3 w-full h-full p-4 md:divide-x md:divide-gray-500/50">
-                <div className="flex items-center justify-center">
-                    <div className="flex flex-col items-start justify-center">
-                        <h1 className={`${rethinkSans.className} antialiased font-extrabold text-lg xl:text-2xl`}>best pick</h1>
-                        <h1 className={`${rethinkSans.className} antialiased font-extrabold text-5xl 2xl:text-6xl -mt-1`} style={{ color: '#006400' }} data-testid="best-pick">{bestPick.teamNumber ? bestPick.teamNumber : "—"}</h1>
-                    </div>
-                </div>
-                <div className="flex flex-col md:hidden items-center justify-center gap-1.5">
-                    <div className="bg-blue-500 rounded-md w-5/6 py-0.5">
-                        <p className={`${rethinkSans.className} antialiased font-bold text-[13px] text-[#0d111b] ml-5`}>{formatMetric(bestPick, 'Epa Total Points')} EPA</p>
-                    </div>
-                    <div className="bg-blue-500 rounded-md w-5/6 py-0.5">
-                        <p className={`${rethinkSans.className} antialiased font-bold text-[13px] text-[#0d111b] ml-5`}>{formatMetric(bestPick, 'Tba Opr')} OPR</p>
-                    </div>
-                </div>
-                <div className="hidden md:flex items-center justify-center">
-                    <div className="flex flex-col items-start justify-center">
-                        <h1 className={`${rethinkSans.className} antialiased font-extrabold text-lg xl:text-2xl`}>best auto bot</h1>
-                        <h1 className={`${rethinkSans.className} antialiased font-extrabold text-5xl 2xl:text-6xl -mt-1`} style={{ color: '#006400' }} data-testid="best-auto-bot">{bestAutoBot ? bestAutoBot : "—"}</h1>
-                    </div>
-                </div>
-                <div className="hidden md:flex items-center justify-center">
-                    <div className="flex flex-col items-start justify-center">
-                        <h1 className={`${rethinkSans.className} antialiased font-extrabold text-lg xl:text-2xl`}>best reliable bot</h1>
-                        <h1 className={`${rethinkSans.className} antialiased font-extrabold text-5xl 2xl:text-6xl -mt-1`} style={{ color: '#006400' }} data-testid="best-reliable-bot">{bestReliableBot ? bestReliableBot : "—"}</h1>
-                    </div>
-                </div>
-            </div>
-            <div className="absolute -inset-2 z-[-1] blur-md md:blur-lg rounded-md bg-gradient-to-tr from-[#EB2549] from-30% via-purple-500 to-70% to-blue-500"></div>
+        <div className="-mx-4 px-4 sm:mx-0 sm:px-0 flex sm:grid sm:grid-cols-3 gap-2.5 sm:gap-3 overflow-x-auto no-scrollbar snap-x snap-mandatory" role="list" aria-label="Summary">
+            {cards.map(card => {
+                const Icon = card.icon;
+                const hasTeam = !!card.team;
+                return (
+                    <button
+                        key={card.key}
+                        type="button"
+                        role="listitem"
+                        disabled={!hasTeam || !onReveal}
+                        onClick={() => hasTeam && onReveal?.(card.team)}
+                        title={hasTeam ? `Show team ${card.team} in the table` : undefined}
+                        className={clsx(
+                            'focus-ring group relative snap-start shrink-0 w-[44%] min-w-[150px] sm:w-auto sm:min-w-0 overflow-hidden text-left',
+                            'rounded-2xl border border-line/[0.08] bg-surface px-3.5 py-3 sm:px-4 sm:py-3.5',
+                            'transition-[border-color,transform,background-color] duration-200 enabled:hover:border-line/20 enabled:hover:bg-surface-2 enabled:active:scale-[0.99] cursor-pointer disabled:cursor-default'
+                        )}
+                    >
+                        <span className={clsx('pointer-events-none absolute -top-10 -right-10 h-28 w-28 rounded-full bg-gradient-to-br to-transparent blur-2xl opacity-70', card.accent.split(' ')[0])} aria-hidden="true" />
+                        <div className="relative flex items-center gap-1.5">
+                            <Icon className={clsx('w-4 h-4', card.accent.split(' ')[1])} aria-hidden="true" />
+                            <span className="text-[11px] sm:text-xs font-semibold uppercase tracking-wider text-fg-muted">{card.label}</span>
+                        </div>
+                        <div className="relative mt-1 flex items-end justify-between gap-2">
+                            <span data-testid={card.testId} className="font-display text-[28px] sm:text-[34px] leading-none font-extrabold tracking-tight tabular-nums text-fg">
+                                {hasTeam ? card.team : "—"}
+                            </span>
+                            <span className="flex flex-col items-end gap-0.5 pb-0.5">
+                                {card.stats.map(s => (
+                                    <span key={s.label} className="text-[11px] sm:text-xs tabular-nums text-fg-muted whitespace-nowrap">
+                                        <span className="font-semibold text-fg">{s.value}</span> {s.label}
+                                    </span>
+                                ))}
+                            </span>
+                        </div>
+                    </button>
+                );
+            })}
         </div>
     );
 }

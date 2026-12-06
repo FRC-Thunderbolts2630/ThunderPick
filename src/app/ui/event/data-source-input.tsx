@@ -67,14 +67,16 @@ export default function DataSourceInput({
         setFileName(null);
     };
 
+    const [dragOver, setDragOver] = useState(false);
+
     const tabClass = (active: boolean) => clsx(
-        'flex-1 flex items-center justify-center gap-2 h-10 text-sm font-semibold rounded-md transition-colors',
-        active ? 'bg-green-700 text-white' : 'text-gray-300 hover:bg-slate-700'
+        'focus-ring flex-1 flex items-center justify-center gap-2 h-9 text-sm font-semibold rounded-lg transition-[background-color,color,box-shadow] cursor-pointer',
+        active ? 'bg-surface-3 text-fg shadow-[0_1px_0_0_rgb(255_255_255/0.06)_inset,0_2px_8px_-2px_rgb(0_0_0/0.5)]' : 'text-fg-muted hover:text-fg'
     );
 
     return (
-        <div className="space-y-2">
-            <div className="flex gap-1 p-1 bg-slate-900/60 rounded-lg" role="tablist">
+        <div className="space-y-2.5">
+            <div className="flex gap-1 p-1 bg-surface rounded-xl border border-line/[0.08]" role="tablist" aria-label="Data source">
                 <button type="button" role="tab" aria-selected={mode === 'paste'} className={tabClass(mode === 'paste')} onClick={() => switchMode('paste')}>
                     <ClipboardDocumentIcon className="w-4 h-4" /> Paste data
                 </button>
@@ -87,40 +89,57 @@ export default function DataSourceInput({
                 <div>
                     <textarea
                         aria-label="Paste team data"
-                        className="w-full h-40 rounded-md bg-slate-800 border border-slate-600 focus:border-green-500 focus:outline-none p-3 font-mono text-xs whitespace-pre"
+                        className="w-full h-40 rounded-xl bg-surface border border-line/12 hover:border-line/20 focus:border-brand focus:ring-2 focus:ring-brand/25 outline-none p-3 font-mono text-xs leading-relaxed text-fg placeholder:text-fg-subtle whitespace-pre transition-colors"
                         placeholder={'Team\tRank\tEpa Total Points\t…\n7457\t1\t213.7\t…'}
                         value={text}
                         onChange={(e) => setText(e.target.value)}
                         spellCheck={false}
                     />
-                    <p className="text-xs text-gray-400">
+                    <p className="mt-1 text-xs text-fg-muted">
                         Copy the table from your scouting spreadsheet (including the header row) and paste it here. CSV text works too.
                     </p>
                 </div>
             ) : (
-                <label className="flex flex-col items-center justify-center gap-2 h-32 rounded-md border-2 border-dashed border-slate-600 hover:border-green-500 cursor-pointer text-sm text-gray-300">
-                    <DocumentArrowUpIcon className="w-8 h-8 text-gray-400" />
-                    <span>{fileName ?? 'Choose a CSV file'}</span>
+                <label
+                    onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+                    onDragLeave={() => setDragOver(false)}
+                    onDrop={(e) => { e.preventDefault(); setDragOver(false); handleFile(e.dataTransfer.files?.[0]); }}
+                    className={clsx(
+                        'flex flex-col items-center justify-center gap-2 h-36 rounded-xl border-2 border-dashed cursor-pointer text-sm transition-colors focus-within:ring-2 focus-within:ring-brand/40',
+                        dragOver ? 'border-brand bg-brand/10 text-fg' : 'border-line/15 hover:border-brand/60 hover:bg-brand/[0.04] text-fg-muted'
+                    )}
+                >
+                    <DocumentArrowUpIcon className={clsx('w-8 h-8', fileName ? 'text-brand' : 'text-fg-subtle')} />
+                    <span className="font-semibold text-fg">{fileName ?? 'Choose a CSV file'}</span>
+                    <span className="text-xs text-fg-subtle">{fileName ? 'Click to choose a different file' : 'or drop it here · .csv, .tsv, .txt'}</span>
                     <input
                         type="file"
                         accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values,text/plain"
                         aria-label="Upload data file"
-                        className="hidden"
+                        className="sr-only"
                         onChange={(e) => { handleFile(e.target.files?.[0]); e.target.value = ''; }}
                     />
                 </label>
             )}
 
-            <div data-testid="data-preview" aria-live="polite" className="min-h-[2.5rem] text-sm">
+            <div
+                data-testid="data-preview"
+                aria-live="polite"
+                className={clsx(
+                    'min-h-[2.75rem] text-sm rounded-xl transition-colors',
+                    (error || parsed) && 'px-3 py-2.5 border',
+                    error ? 'bg-danger/[0.06] border-danger/25' : parsed ? 'bg-brand/[0.05] border-brand/20' : 'border-transparent'
+                )}
+            >
                 {error && <p className="text-red-400">{error}</p>}
                 {parsed && (
                     <>
-                        <p className="text-green-400 font-medium">
+                        <p className="text-brand font-semibold">
                             {parsed.data.length} teams · {columnCount(parsed)} columns · separator: {DELIMITER_NAMES[parsed.delimiter]}
                         </p>
-                        <p className="text-xs text-gray-400">
+                        <p className="text-xs text-fg-muted">
                             Teams: {parsed.data.slice(0, 3).map(r => r.teamNumber).join(', ')}{parsed.data.length > 3 ? ', …' : ''}
-                            {parsed.skipped > 0 && <span className="text-amber-400"> · {parsed.skipped} row(s) skipped (bad or duplicate team number)</span>}
+                            {parsed.skipped > 0 && <span className="text-warn"> · {parsed.skipped} row(s) skipped (bad or duplicate team number)</span>}
                         </p>
                         {extraPreview?.(parsed)}
                     </>

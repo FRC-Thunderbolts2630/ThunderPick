@@ -2,39 +2,99 @@
 @tailwind components;
 @tailwind utilities;
 
-/* If the user prefers dark mode, 
-we of course apply color-scheme: dark, as usual */
-@media (prefers-color-scheme: dark) {
-  html {
-    color-scheme: dark;
-  }
-  :root {
-    --background: "#0d111b";
-    --foreground: "#ededed";
-  }
+/*
+ * ThunderPick design tokens (dark only). Colours are RGB channels so Tailwind
+ * opacity modifiers work: bg-surface/80, text-brand/70, ...
+ */
+:root {
+  color-scheme: dark;
+  --c-bg: 9 12 18;            /* #090C12 app background */
+  --c-surface: 16 21 31;      /* #10151F cards, table */
+  --c-surface-2: 22 28 40;    /* #161C28 raised / header */
+  --c-surface-3: 31 39 54;    /* #1F2736 hover, inputs */
+  --c-line: 255 255 255;      /* used with low alpha */
+  --c-fg: 230 234 242;        /* #E6EAF2 primary text */
+  --c-fg-muted: 154 164 181;  /* #9AA4B5 secondary text (>= 4.5:1 on surface) */
+  --c-fg-subtle: 112 122 140; /* #707A8C tertiary, never for essential text */
+  --c-brand: 34 197 94;       /* #22C55E */
+  --c-brand-strong: 22 163 74;/* #16A34A */
+  --c-on-brand: 4 19 10;      /* #04130A text on brand */
+  --c-danger: 248 113 113;    /* #F87171 */
+  --c-warn: 251 191 36;       /* #FBBF24 */
+  --c-info: 96 165 250;       /* #60A5FA */
+
+  --row-h: 52px;
+  --header-h: 56px;
 }
 
-/* If the user prefers light mode, 
-we still enforce color-scheme: dark, despite the user preference */
-@media (prefers-color-scheme: light) {
-  html {
-    color-scheme: dark;
-  }
-  :root {
-    --background: "#0d111b";
-    --foreground: "#ededed";
-  }
+html,
+body {
+  background: rgb(var(--c-bg));
+  color: rgb(var(--c-fg));
 }
 
 body {
-  color: var(--foreground);
-  background: var(--background);
-  font-family: Arial, Helvetica, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+  text-rendering: optimizeLegibility;
 }
 
+/* Thin, unobtrusive scrollbars that still work as handles on desktop. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(var(--c-line) / 0.18) transparent;
+}
+*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb {
+  background: rgb(var(--c-line) / 0.16);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+*::-webkit-scrollbar-thumb:hover { background: rgb(var(--c-line) / 0.28); background-clip: padding-box; }
+*::-webkit-scrollbar-corner { background: transparent; }
+
+::selection { background: rgb(var(--c-brand) / 0.35); }
+
 @layer utilities {
-  .text-balance {
-    text-wrap: balance;
+  .text-balance { text-wrap: balance; }
+  .no-scrollbar { scrollbar-width: none; }
+  .no-scrollbar::-webkit-scrollbar { display: none; }
+  /* Hide number input spinners (we draw our own steppers). */
+  .no-spinner { -moz-appearance: textfield; appearance: textfield; }
+  .no-spinner::-webkit-outer-spin-button,
+  .no-spinner::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+  .pt-safe { padding-top: env(safe-area-inset-top); }
+  .pb-safe { padding-bottom: env(safe-area-inset-bottom); }
+}
+
+@layer components {
+  .focus-ring {
+    @apply outline-none focus-visible:ring-2 focus-visible:ring-brand/70 focus-visible:ring-offset-2 focus-visible:ring-offset-bg;
+  }
+  .skeleton {
+    @apply relative overflow-hidden rounded-md bg-surface-3/70;
+  }
+  .skeleton::after {
+    content: '';
+    @apply absolute inset-0 -translate-x-full motion-safe:animate-[shimmer_1.6s_infinite];
+    background: linear-gradient(90deg, transparent, rgb(var(--c-line) / 0.06), transparent);
+  }
+}
+
+/* Row flash used when jumping to a team (summary card, search). */
+@keyframes row-flash {
+  0%, 100% { box-shadow: inset 0 0 0 0 rgb(var(--c-brand) / 0); }
+  20% { box-shadow: inset 0 0 0 2px rgb(var(--c-brand) / 0.9); }
+}
+.row-flash { animation: row-flash 1.4s ease-out 1; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
 
@@ -47,4 +107,3 @@ iframe[src*="clarity.ms"] {
   opacity: 0 !important;
   pointer-events: none !important;
 }
-

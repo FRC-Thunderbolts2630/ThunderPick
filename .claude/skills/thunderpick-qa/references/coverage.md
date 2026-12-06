@@ -60,12 +60,22 @@ All UI tests use the real 2026 export. Expected values are computed from the fil
   - team 10604 removed, team 12345 added
   - a new `Scout Confidence` column
 
+## UI/UX layer (`e2e/ux.spec.ts`)
+- Row actions menu (kebab or right-click): Move to top / up / down / bottom / to position. These use the same rule as drag and drop (the screen order becomes the picklist order), so orders stay contiguous. Offered only while sorted by Picklist Order.
+- Blacklist from the menu, **Undo** from the toast restores the previous position.
+- Keyboard: arrow keys select a row, Alt+↑/↓ move it, B blacklists it, `/` focuses Find team, `?` opens the shortcuts help.
+- Find team and summary-card clicks scroll to and select the team.
+- View options: hidden columns are a per-device view preference (localStorage), never saved to the picklist.
+- Phone (390×844, touch): no sideways page scroll, all three summary cards present, swiping row bodies scrolls without reordering (only the grip drags), tapping a team number opens the action sheet.
+- Deletes (computed column, picklist on home) use an in-app confirm dialog (`role="alertdialog"`), not `window.confirm`.
+- `keyboardDrag` focuses the row's grip (`Drag to reorder team N`), which is the only drag handle.
+
 ## Product decisions the tests lock in
 - The summary cards come from the data only, never the picklist order (`expectedSummary` in `e2e/helpers.ts` holds the rules). Exact ties go to the lower team number. If a CSV has no Epa Total Points / Tba Opr columns, best pick falls back to the top of the picklist; if it has no Auto Fuel Only or issue columns, that card shows the best pick.
 - A team that stops matching a blacklist rule after Update Data **stays blacklisted** until someone unchecks it by hand. Rules only ever add to the blacklist. Change the "update data" test if this is changed on purpose.
 
 ## Known gaps (not automated yet)
-- Mobile layout and touch drag.
+- Touch long-press drag on the grip (checked by hand / scratch Playwright runs; CDP touch drag is too timing-sensitive for CI).
 - The "unsaved changes" warning when leaving the page (`beforeunload`).
 - Behaviour when Supabase is down mid-session (the save-failed and retry path).
 - Very large CSVs and performance.

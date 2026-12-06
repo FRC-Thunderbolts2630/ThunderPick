@@ -2,60 +2,71 @@
 
 import clsx from 'clsx';
 import { useState, memo } from "react";
-import { BLACKLIST_ORDER, ComputedColumn, CSVRowData } from "@/app/lib/types";
+import { ChevronDownIcon, ChevronUpIcon, EllipsisVerticalIcon, ExclamationTriangleIcon, NoSymbolIcon } from "@heroicons/react/20/solid";
+import { BLACKLIST_ORDER, CSVRowData } from "@/app/lib/types";
 import { getFieldValue } from "@/app/lib/csv-parser";
-
-// Interpolate from muted red to soft green.
-function getHeatmapColor(normalizedValue: number): string {
-    const t = Math.max(0, Math.min(1, normalizedValue));
-    let r: number, g: number, b: number;
-
-    if (t < 0.5) {
-        const localT = t * 2;
-        r = 180;
-        g = 60 + Math.round(localT * 100);
-        b = 60;
-    } else {
-        const localT = (t - 0.5) * 2;
-        r = 180 - Math.round(localT * 120);
-        g = 160 + Math.round(localT * 20);
-        b = 60 + Math.round(localT * 10);
-    }
-    return `rgb(${r}, ${g}, ${b})`;
-}
+import { ColumnSpec, heatColor, leadWidth, lowerIsBetter } from "@/app/ui/event/columns";
 
 const stopDrag = (e: React.SyntheticEvent) => e.stopPropagation();
+
+/** Six-dot grip drawn in SVG so it stays crisp at any size. */
+function GripIcon({ className }: { className?: string }) {
+    return (
+        <svg viewBox="0 0 12 20" className={className} fill="currentColor" aria-hidden="true">
+            {[3, 10, 17].map(y => [3, 9].map(x => <circle key={`${x}-${y}`} cx={x} cy={y} r="1.6" />))}
+        </svg>
+    );
+}
+
+export type DragView = { scrollLeft: number; viewportWidth: number; rowWidth: number } | null;
+
+export type RowUI = {
+    selected: boolean;
+    highlighted: boolean;
+    phone: boolean;
+    heatmap: boolean;
+    /** While this row is being dragged: the picklist position it would land on. */
+    dropRank: number | null;
+    /** Horizontal scroll at drag start, to keep frozen cells in view while the row floats. */
+    dragView: DragView;
+    /** Shows the "Blacklisted (n)" divider above this row. */
+    blacklistDivider: number | null;
+};
 
 const TableRow = memo(function TableRow({
     data,
     isDragging,
-    fields,
+    columns,
     updatePicklistOrder,
     updateTextValue,
-    setBlacklisted,
+    toggleBlacklisted,
+    onOpenMenu,
+    onSelect,
+    dragHandleProps,
     columnStats = {},
-    computedColumns = [],
-    hasDuplicatePicklistOrder = false
+    hasDuplicatePicklistOrder = false,
+    ui,
 }: {
     data: CSVRowData,
     isDragging: boolean,
-    fields: string[],
+    columns: ColumnSpec[],
     updatePicklistOrder: (teamNumber: number, newOrder: number) => void,
     updateTextValue: (teamNumber: number, columnName: string, value: string) => void,
-    setBlacklisted: (teamNumber: number, blacklisted: boolean) => void,
+    toggleBlacklisted: (teamNumber: number, blacklisted: boolean) => void,
+    onOpenMenu: (teamNumber: number, anchor: DOMRect | { x: number; y: number }) => void,
+    onSelect: (teamNumber: number) => void,
+    dragHandleProps: Record<string, unknown> | null | undefined,
     columnStats?: { [key: string]: { min: number; max: number } },
-    computedColumns?: ComputedColumn[],
-    hasDuplicatePicklistOrder?: boolean
+    hasDuplicatePicklistOrder?: boolean,
+    ui: RowUI,
 }) {
     // Blacklisted teams have picklistOrder 999.
     const isActive = data.picklistOrder !== BLACKLIST_ORDER;
+    const { selected, highlighted, phone, heatmap, dropRank, dragView, blacklistDivider } = ui;
 
     // Draft values while an input is focused, so typing isn't interrupted by re-renders.
     const [draftPicklistOrder, setDraftPicklistOrder] = useState<string | null>(null);
     const [draftTextValues, setDraftTextValues] = useState<{ [key: string]: string }>({});
-
-    const frozenBg = isDragging ? 'rgba(37, 99, 235, 0.2)' : (!isActive ? 'rgba(15, 23, 42, 0.6)' : '#0f172a');
-    const hasRankColumn = fields.some(f => f.toLowerCase() === 'rank');
 
     const commitOrder = (raw: string) => {
         const newOrder = parseInt(raw);
@@ -64,139 +75,211 @@ const TableRow = memo(function TableRow({
         }
     };
 
-    const renderColumns = () => fields.map((fieldName) => {
-        if (fieldName === 'Picklist Order') {
+    // Frozen cells need an opaque background. While floating (dragging), they lose
+    // stickiness, so shift them by the scroll offset to keep them in view.
+    const frozenBg = clsx(
+        isDragging ? 'bg-[#1a2433]' : selected ? 'bg-[#13241d]' : highlighted ? 'bg-[#122033]' : 'bg-surface',
+        !isDragging && !selected && !highlighted && 'group-hover/row:bg-[#151c29]'
+    );
+    const frozenStyle = (left: number): React.CSSProperties => isDragging && dragView
+        ? { position: 'relative', transform: `translateX(${dragView.scrollLeft}px)`, zIndex: 10 }
+        : { left };
+
+    const renderCell = (col: ColumnSpec) => {
+        const { name: fieldName, kind, width } = col;
+        const frozen = col.left !== null;
+        const baseCell = clsx(
+            'flex items-center h-full shrink-0',
+            frozen && 'sticky z-10',
+            frozen && frozenBg,
+            col.edge && 'shadow-[inset_-1px_0_0_rgb(255_255_255/0.08)] [.scrolled-x_&]:shadow-[inset_-1px_0_0_rgb(255_255_255/0.1),8px_0_12px_-6px_rgb(0_0_0/0.6)]'
+        );
+        const style: React.CSSProperties = { width, minWidth: width, ...(frozen ? frozenStyle(col.left!) : {}) };
+
+        if (kind === 'order') {
             const actualValue = data.picklistOrder || 0;
             const displayValue = draftPicklistOrder !== null ? draftPicklistOrder : String(actualValue);
             const showDuplicate = hasDuplicatePicklistOrder && isActive;
 
             return (
-                <div key={fieldName}
-                     className="flex items-center justify-center min-w-[136px] w-[136px] h-full border-l border-gray-500/50 md:h-auto md:border-none sticky left-[60px] z-10"
-                     style={{ minHeight: '56px', backgroundColor: frozenBg }}>
-                    <div className="relative flex items-center">
-                        {showDuplicate && (
-                            <div className="absolute -left-6 top-1/2 -translate-y-1/2" title="Duplicate picklist order! Multiple teams have the same position.">
-                                <svg className="w-5 h-5 text-yellow-400" fill="currentColor" viewBox="0 0 20 20">
-                                    <path fillRule="evenodd" d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z" clipRule="evenodd" />
-                                </svg>
-                            </div>
-                        )}
-                        <input
-                            type="number"
-                            min={1}
-                            value={displayValue}
-                            onChange={(e) => setDraftPicklistOrder(e.target.value)}
-                            onFocus={() => setDraftPicklistOrder(String(actualValue))}
-                            onBlur={(e) => {
-                                commitOrder(e.target.value);
-                                setDraftPicklistOrder(null);
-                            }}
-                            onKeyDown={(e) => {
-                                // ArrowUp = better rank (lower number), ArrowDown = worse rank.
-                                if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-                                    e.preventDefault();
-                                    const current = parseInt(e.currentTarget.value);
-                                    if (isNaN(current)) return;
-                                    const next = e.key === 'ArrowUp' ? Math.max(1, current - 1) : current + 1;
-                                    setDraftPicklistOrder(String(next));
-                                    updatePicklistOrder(data.teamNumber, next);
-                                } else if (e.key === 'Enter') {
-                                    e.currentTarget.blur(); // commits in onBlur
-                                }
-                            }}
-                            onMouseDown={stopDrag}
-                            className={clsx(
-                                "w-12 h-8 text-center text-lg md:text-sm lg:text-base px-2 md:px-1 bg-gray-700/50 border border-gray-500/50 rounded-l focus:border-blue-500 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none",
-                                {
-                                    "text-gray-500 bg-gray-800/50": !isActive,
-                                    "border-yellow-500/50": showDuplicate
-                                }
+                <div key={fieldName} role="cell" className={clsx(baseCell, 'justify-center gap-1 px-1')} style={style}>
+                    {dropRank !== null ? (
+                        <span className="inline-flex items-center justify-center h-8 min-w-[2.75rem] px-2 rounded-lg bg-brand text-on-brand font-display font-bold tabular-nums text-sm shadow-glow">
+                            #{dropRank}
+                        </span>
+                    ) : !isActive ? (
+                        <span className="inline-flex items-center justify-center h-8 w-10 rounded-lg border border-dashed border-danger/30 text-danger/80 text-sm" title="Blacklisted — not in the picklist">
+                            —
+                        </span>
+                    ) : (
+                        <div className="relative flex items-center gap-0.5">
+                            {showDuplicate && (
+                                <span className="absolute -left-4 sm:-left-5 top-1/2 -translate-y-1/2" title="Duplicate picklist order! Multiple teams have the same position.">
+                                    <ExclamationTriangleIcon className="w-4 h-4 text-warn" aria-hidden="true" />
+                                </span>
                             )}
-                            disabled={!isActive}
-                            aria-label={`Picklist order for team ${data.teamNumber}`}
-                        />
-                        <div className="flex flex-col border-y border-r border-gray-500/50 rounded-r overflow-hidden">
-                            <button
-                                type="button"
-                                onClick={() => updatePicklistOrder(data.teamNumber, Math.max(1, actualValue - 1))}
-                                disabled={!isActive}
+                            <input
+                                type="number"
+                                inputMode="numeric"
+                                min={1}
+                                value={displayValue}
+                                onChange={(e) => setDraftPicklistOrder(e.target.value)}
+                                onFocus={(e) => { setDraftPicklistOrder(String(actualValue)); e.currentTarget.select(); }}
+                                onBlur={(e) => {
+                                    commitOrder(e.target.value);
+                                    setDraftPicklistOrder(null);
+                                }}
+                                onKeyDown={(e) => {
+                                    e.stopPropagation();
+                                    // ArrowUp = better rank (lower number), ArrowDown = worse rank.
+                                    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+                                        e.preventDefault();
+                                        const current = parseInt(e.currentTarget.value);
+                                        if (isNaN(current)) return;
+                                        const next = e.key === 'ArrowUp' ? Math.max(1, current - 1) : current + 1;
+                                        setDraftPicklistOrder(String(next));
+                                        updatePicklistOrder(data.teamNumber, next);
+                                    } else if (e.key === 'Enter') {
+                                        e.currentTarget.blur(); // commits in onBlur
+                                    } else if (e.key === 'Escape') {
+                                        setDraftPicklistOrder(String(actualValue));
+                                        e.currentTarget.blur();
+                                    }
+                                }}
+                                onMouseDown={stopDrag}
                                 className={clsx(
-                                    "w-4 h-4 flex items-center justify-center bg-gray-700/50 hover:bg-gray-600/50 active:bg-gray-500/50 transition-colors",
-                                    { "opacity-50 cursor-not-allowed": !isActive }
+                                    'no-spinner h-9 sm:h-8 rounded-lg text-center font-display font-bold tabular-nums outline-none transition-colors',
+                                    'bg-surface-3/70 border text-fg hover:border-line/25 focus:border-brand focus:bg-surface-3 focus:ring-2 focus:ring-brand/30',
+                                    phone ? 'w-11 text-[15px]' : 'w-12 text-[15px]',
+                                    showDuplicate ? 'border-warn/60 text-warn' : 'border-line/10'
                                 )}
-                                aria-label="Move up (lower picklist order)"
-                            >
-                                <svg className="w-3 h-3 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 15l7-7 7 7" />
-                                </svg>
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => updatePicklistOrder(data.teamNumber, actualValue + 1)}
-                                disabled={!isActive}
-                                className={clsx(
-                                    "w-4 h-4 flex items-center justify-center bg-gray-700/50 hover:bg-gray-600/50 active:bg-gray-500/50 transition-colors border-t border-gray-500/50",
-                                    { "opacity-50 cursor-not-allowed": !isActive }
-                                )}
-                                aria-label="Move down (higher picklist order)"
-                            >
-                                <svg className="w-3 h-3 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M19 9l-7 7-7-7" />
-                                </svg>
-                            </button>
+                                aria-label={`Picklist order for team ${data.teamNumber}`}
+                            />
+                            {!phone && (
+                                <div className={clsx(
+                                    'flex flex-col rounded-md overflow-hidden border border-line/10 transition-opacity duration-150',
+                                    selected ? 'opacity-100' : 'opacity-0 group-hover/row:opacity-100 focus-within:opacity-100'
+                                )}>
+                                    <button
+                                        type="button"
+                                        onClick={() => updatePicklistOrder(data.teamNumber, Math.max(1, actualValue - 1))}
+                                        className="w-6 h-4 flex items-center justify-center bg-surface-3 hover:bg-brand/25 hover:text-brand text-fg-muted transition-colors cursor-pointer"
+                                        aria-label="Move up (lower picklist order)"
+                                        title="Lower number (−1)"
+                                    >
+                                        <ChevronUpIcon className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => updatePicklistOrder(data.teamNumber, actualValue + 1)}
+                                        className="w-6 h-4 flex items-center justify-center bg-surface-3 hover:bg-brand/25 hover:text-brand text-fg-muted transition-colors border-t border-line/10 cursor-pointer"
+                                        aria-label="Move down (higher picklist order)"
+                                        title="Higher number (+1)"
+                                    >
+                                        <ChevronDownIcon className="w-3.5 h-3.5" />
+                                    </button>
+                                </div>
+                            )}
                         </div>
-                    </div>
+                    )}
                 </div>
             );
         }
 
-        if (fieldName === 'Team') {
+        if (kind === 'team') {
             return (
-                <div key={fieldName}
-                     className={clsx(
-                        "flex items-center justify-center min-w-[140px] w-[140px] h-full border-l border-gray-500/50 md:h-auto md:border-none sticky left-[196px] z-10",
-                        { "shadow-[2px_0_4px_rgba(0,0,0,0.3)]": !hasRankColumn }
-                     )}
-                     style={{ minHeight: '56px', backgroundColor: frozenBg }}>
-                    <p data-testid="team-number" className={clsx("text-lg md:text-sm lg:text-base", { "text-gray-500": !isActive })}>{data.teamNumber}</p>
+                <div key={fieldName} role="rowheader" className={clsx(baseCell, 'gap-1', phone ? 'px-1.5' : 'pl-3 pr-1.5')} style={style}>
+                    <button
+                        type="button"
+                        className={clsx(
+                            'focus-ring flex-1 min-w-0 flex items-center gap-1.5 h-9 rounded-md text-left',
+                            phone && 'active:bg-surface-3'
+                        )}
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            onSelect(data.teamNumber);
+                            if (phone) onOpenMenu(data.teamNumber, e.currentTarget.getBoundingClientRect());
+                        }}
+                        aria-label={phone ? `Actions for team ${data.teamNumber}` : undefined}
+                        tabIndex={phone ? 0 : -1}
+                    >
+                        <span
+                            data-testid="team-number"
+                            className={clsx(
+                                'font-display font-bold tabular-nums tracking-tight',
+                                phone ? 'text-[15px]' : 'text-base',
+                                isActive ? 'text-fg' : 'text-fg-muted line-through decoration-danger/60 decoration-2'
+                            )}
+                        >{data.teamNumber}</span>
+                        {!isActive && <NoSymbolIcon className="w-3.5 h-3.5 shrink-0 text-danger" aria-hidden="true" />}
+                        {phone && <EllipsisVerticalIcon className="w-4 h-4 shrink-0 -ml-0.5 text-fg-subtle" aria-hidden="true" />}
+                    </button>
+                    {!phone && (
+                        <>
+                            <label
+                                className={clsx(
+                                    'relative flex items-center justify-center w-8 h-8 rounded-md cursor-pointer transition-[opacity,background-color] duration-150',
+                                    isActive ? 'opacity-0 group-hover/row:opacity-100 focus-within:opacity-100 hover:bg-danger/10' : 'opacity-100 hover:bg-danger/15',
+                                    selected && 'opacity-100'
+                                )}
+                                title={isActive ? `Blacklist team ${data.teamNumber}` : `Restore team ${data.teamNumber}`}
+                                onClick={stopDrag}
+                            >
+                                <input
+                                    type="checkbox"
+                                    checked={!isActive}
+                                    className="peer absolute inset-0 opacity-0 cursor-pointer"
+                                    onChange={(event) => toggleBlacklisted(data.teamNumber, event.target.checked)}
+                                    aria-label={`Blacklist team ${data.teamNumber}`}
+                                />
+                                <NoSymbolIcon className={clsx(
+                                    'w-[18px] h-[18px] pointer-events-none transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-brand/70 rounded-full',
+                                    isActive ? 'text-fg-subtle' : 'text-danger'
+                                )} />
+                            </label>
+                            <button
+                                type="button"
+                                onClick={(e) => { e.stopPropagation(); onSelect(data.teamNumber); onOpenMenu(data.teamNumber, e.currentTarget.getBoundingClientRect()); }}
+                                className={clsx(
+                                    'focus-ring flex items-center justify-center w-8 h-8 rounded-md text-fg-muted hover:text-fg hover:bg-surface-3 transition-[opacity,background-color] cursor-pointer',
+                                    selected ? 'opacity-100' : 'opacity-0 group-hover/row:opacity-100 focus:opacity-100'
+                                )}
+                                aria-label={`Actions for team ${data.teamNumber}`}
+                                title="More actions (right-click a row)"
+                                aria-haspopup="menu"
+                            >
+                                <EllipsisVerticalIcon className="w-5 h-5" />
+                            </button>
+                        </>
+                    )}
                 </div>
             );
         }
 
         const value = getFieldValue(data, fieldName);
 
-        if (fieldName.toLowerCase() === 'rank') {
+        if (kind === 'rank') {
             const displayValue = typeof value === 'number' ? Math.round(value).toString() : (value ?? '-');
             return (
-                <div key={fieldName}
-                     data-testid="cell"
-                     data-field={fieldName}
-                     className="flex items-center justify-center min-w-[140px] w-[140px] h-full border-l border-gray-500/50 md:h-auto md:border-none sticky left-[336px] z-10 shadow-[2px_0_4px_rgba(0,0,0,0.3)]"
-                     style={{ minHeight: '56px', backgroundColor: frozenBg }}>
-                    <p className={clsx("text-lg md:text-sm lg:text-base", { "text-gray-500": !isActive })}>{displayValue}</p>
+                <div key={fieldName} role="cell" data-testid="cell" data-field={fieldName}
+                     className={clsx(baseCell, 'justify-end pr-4 text-[13px] sm:text-sm tabular-nums', isActive ? 'text-fg-muted' : 'text-fg-subtle')}
+                     style={style}>
+                    <span>{displayValue}</span>
                 </div>
             );
         }
 
-        const computedColumn = computedColumns.find(col => col.name === fieldName);
-
         // Text (notes) columns: editable input, committed on blur.
-        if (computedColumn?.type === 'text') {
+        if (kind === 'text') {
             const actualValue = typeof value === 'string' ? value : '';
             const displayValue = fieldName in draftTextValues ? draftTextValues[fieldName] : actualValue;
 
             return (
-                <div
-                    key={fieldName}
-                    className="flex items-center justify-center p-0 min-w-[320px] w-[320px] h-full border-l border-gray-500/50"
-                    style={{ minHeight: '56px' }}
-                    onMouseDown={stopDrag}
-                    onClick={stopDrag}
-                >
+                <div key={fieldName} role="cell" className={clsx(baseCell, 'px-2')} style={style} onMouseDown={stopDrag} onClick={stopDrag}>
                     <input
                         type="text"
                         value={displayValue}
+                        title={actualValue || undefined}
                         onChange={(e) => {
                             const v = e.target.value;
                             setDraftTextValues(prev => ({ ...prev, [fieldName]: v }));
@@ -219,8 +302,12 @@ const TableRow = memo(function TableRow({
                         autoComplete="off"
                         spellCheck="false"
                         maxLength={1000}
-                        className="w-[310px] h-8 text-sm px-3 bg-gray-700/50 border border-gray-500/50 rounded focus:border-blue-500 focus:outline-none text-left"
-                        placeholder="Enter notes..."
+                        className={clsx(
+                            'w-full h-8 text-[13px] sm:text-sm px-2.5 rounded-md outline-none transition-colors text-left placeholder:text-fg-subtle',
+                            'bg-transparent border border-transparent hover:border-line/15 hover:bg-surface-3/50 focus:bg-surface-3 focus:border-brand focus:ring-2 focus:ring-brand/25',
+                            isActive ? 'text-fg' : 'text-fg-muted'
+                        )}
+                        placeholder="Add a note…"
                         aria-label={`${fieldName} for team ${data.teamNumber}`}
                     />
                 </div>
@@ -234,74 +321,98 @@ const TableRow = memo(function TableRow({
         // Heatmap for numeric columns (not boolean/text computed columns).
         let bgColor: string | undefined;
         const stats = columnStats[fieldName];
-        const isHeatmapCell = typeof value === 'number' && !!stats && computedColumn?.type !== 'boolean';
+        const isHeatmapCell = heatmap && typeof value === 'number' && !!stats && col.computed?.type !== 'boolean';
         if (isHeatmapCell && typeof value === 'number' && stats.max !== stats.min) {
-            bgColor = getHeatmapColor((value - stats.min) / (stats.max - stats.min));
+            bgColor = heatColor((value - stats.min) / (stats.max - stats.min), !isActive, lowerIsBetter(fieldName));
         }
+        const isMissing = displayValue === '-';
 
         return (
             <div
                 key={fieldName}
+                role="cell"
                 data-testid="cell"
                 data-field={fieldName}
                 className={clsx(
-                    "flex items-center justify-center p-0 min-w-[160px] w-[160px] h-full",
-                    isHeatmapCell ? "border border-gray-900/30 box-border" : "border-l border-gray-500/50 md:h-auto md:border-none"
+                    baseCell,
+                    'justify-end px-3 sm:px-4 tabular-nums text-[13px] sm:text-sm border-l border-bg/60',
+                    col.computed && !isHeatmapCell && 'bg-brand/[0.035]',
+                    isMissing ? 'text-fg-subtle' : isActive ? 'text-fg' : 'text-fg-muted'
                 )}
-                style={bgColor ? { backgroundColor: bgColor, boxSizing: 'border-box', minHeight: '56px' } : { minHeight: '56px' }}
+                style={bgColor ? { ...style, backgroundColor: bgColor } : style}
             >
-                <p
-                    className={clsx(
-                        isHeatmapCell ? "text-base font-bold font-mono" : "text-lg md:text-sm lg:text-base",
-                        {
-                            "text-gray-500": !isActive && !isHeatmapCell,
-                            "text-white": isHeatmapCell && isActive,
-                            "text-gray-400": isHeatmapCell && !isActive
-                        }
-                    )}
-                >
-                    {displayValue}
-                </p>
+                <span className={clsx(col.computed && 'font-semibold')}>{displayValue}</span>
             </div>
         );
-    });
+    };
+
+    const lead = leadWidth(phone);
+    const clip = isDragging && dragView
+        ? `inset(-12px ${Math.max(0, dragView.rowWidth - dragView.scrollLeft - dragView.viewportWidth)}px -12px ${dragView.scrollLeft}px round 10px)`
+        : undefined;
 
     return (
-        <div data-testid="table-row" data-team={data.teamNumber} data-blacklisted={!isActive} className={clsx(
-            'flex flex-row items-center justify-start mx-auto h-14 border-b border-gray-500/50 mr-2 md:mr-0 overscroll-none relative w-max bg-slate-900',
-            {
-                'bg-blue-600/20 border-[1.5px] border-b-[1.5px] border-blue-600 rounded-md': isDragging,
-                'bg-slate-900/40 opacity-60': !isActive && !isDragging
-            }
-        )}>
-            {!isActive && !isDragging && (
-                <div className="absolute inset-0 bg-red-900/10 pointer-events-none z-0"></div>
+        <div
+            data-testid="table-row"
+            data-team={data.teamNumber}
+            data-blacklisted={!isActive}
+            role="row"
+            aria-selected={selected}
+            className="flex flex-col w-max"
+            onClick={() => onSelect(data.teamNumber)}
+            onContextMenu={(e) => {
+                if (phone) return;
+                const t = e.target as HTMLElement;
+                if (t.closest('input, textarea')) return;
+                e.preventDefault();
+                onSelect(data.teamNumber);
+                onOpenMenu(data.teamNumber, { x: e.clientX, y: e.clientY });
+            }}
+        >
+            {blacklistDivider !== null && !isDragging && (
+                <div className="flex items-center h-9 border-t border-danger/20 bg-danger/[0.04]">
+                    <div className="sticky left-0 flex items-center gap-2 px-3 text-xs font-semibold uppercase tracking-wider text-danger/90">
+                        <NoSymbolIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                        Blacklisted <span className="text-fg-subtle font-medium normal-case tracking-normal">· {blacklistDivider} team{blacklistDivider === 1 ? '' : 's'} · not in the picklist</span>
+                    </div>
+                </div>
             )}
-            <div className="relative flex items-center justify-center sticky left-0 z-20 h-full"
-                 style={{ width: '60px', minHeight: '56px', backgroundColor: frozenBg }}>
-                <input
-                    type="checkbox"
-                    checked={!isActive}
-                    className="peer appearance-none w-4 h-4 bg-gray-500 bg-opacity-50 border-2 border-gray-500 rounded-sm cursor-pointer focus:ring-0 checked:bg-red-400/25 checked:border-red-400/50"
-                    onChange={(event) => setBlacklisted(data.teamNumber, event.target.checked)}
-                    aria-label={`Blacklist team ${data.teamNumber}`}
-                />
-                <svg
-                    className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-4 h-4 pointer-events-none hidden peer-checked:block stroke-red-400 outline-none"
-                    xmlns="http://www.w3.org/2000/svg"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="3"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
+            <div
+                className={clsx(
+                    'group/row relative flex flex-row items-stretch border-b border-line/[0.06] transition-[background-color,box-shadow] duration-150',
+                    isDragging
+                        ? 'bg-[#1a2433] shadow-lift rounded-[10px] border-transparent'
+                        : selected ? 'bg-brand/[0.07]' : highlighted ? 'bg-info/[0.07]' : 'hover:bg-white/[0.025]'
+                )}
+                style={{ height: 'var(--row-h)', clipPath: clip }}
+            >
+                {/* Drag handle (only this starts a drag, so touch-scrolling rows never reorders them). */}
+                <div
+                    className={clsx('sticky left-0 z-20 flex items-center justify-center h-full shrink-0', frozenBg)}
+                    style={{ width: lead, minWidth: lead, ...(isDragging && dragView ? { position: 'relative', transform: `translateX(${dragView.scrollLeft}px)` } : {}) }}
                 >
-                    <line x1="6" y1="6" x2="18" y2="18" />
-                    <line x1="18" y1="6" x2="6" y2="18" />
-                </svg>
-            </div>
-            <div className="flex flex-row items-center justify-start">
-                {renderColumns()}
+                    {/* status stripe */}
+                    <span className={clsx(
+                        'absolute left-0 top-0 bottom-0 w-[3px] transition-colors',
+                        selected || isDragging ? 'bg-brand' : !isActive ? 'bg-danger/70' : highlighted ? 'bg-info' : 'bg-transparent'
+                    )} aria-hidden="true" />
+                    <div
+                        {...(dragHandleProps ?? {})}
+                        aria-label={`Drag to reorder team ${data.teamNumber}`}
+                        title="Drag to reorder (or focus and press Space)"
+                        onClick={(e) => e.stopPropagation()}
+                        className={clsx(
+                            'focus-ring flex items-center justify-center rounded-md h-full transition-colors',
+                            phone ? 'w-full' : 'w-7 h-9',
+                            isDragging ? 'text-brand cursor-grabbing' : 'text-fg-subtle hover:text-fg hover:bg-surface-3 cursor-grab'
+                        )}
+                    >
+                        <GripIcon className={phone ? 'w-2.5 h-4' : 'w-2.5 h-4'} />
+                    </div>
+                </div>
+                {columns.map(renderCell)}
+                {/* filler under the header's "add column" button */}
+                <div className="shrink-0 w-16" aria-hidden="true" />
             </div>
         </div>
     );

@@ -1,14 +1,22 @@
 'use client';
 
-import { useState, FormEvent, useEffect } from 'react';
-import { rethinkSans } from "@/app/ui/fonts";
-import { XMarkIcon } from "@heroicons/react/24/outline";
-import { PlusIcon } from "@heroicons/react/24/solid";
+import clsx from 'clsx';
+import { useState, FormEvent, useEffect, useMemo, useRef } from 'react';
+import { CalculatorIcon, CheckIcon, ChatBubbleLeftEllipsisIcon, CheckCircleIcon, ExclamationCircleIcon, NoSymbolIcon, PlusIcon, ScaleIcon, VariableIcon } from "@heroicons/react/24/outline";
 import { ComputedColumn } from "@/app/lib/types";
 import { fieldKey } from "@/app/lib/csv-parser";
 import { formulaFieldsFor, validateFormula } from "@/app/lib/formula";
+import { Dialog } from "@/app/ui/primitives/dialog";
+import { Button } from "@/app/ui/primitives/button";
+import { TextInput } from "@/app/ui/primitives/field";
 
 export type { ComputedColumn };
+
+const TYPES = [
+    { value: 'numeric', label: 'Numeric Formula', icon: CalculatorIcon, hint: 'Weighted score, ratios…' },
+    { value: 'boolean', label: 'Boolean Condition', icon: ScaleIcon, hint: 'Yes/no, can blacklist' },
+    { value: 'text', label: 'Text', icon: ChatBubbleLeftEllipsisIcon, hint: 'Scout notes per team' },
+] as const;
 
 export default function ComputedColumnModal({
     existingFields,
@@ -29,23 +37,23 @@ export default function ComputedColumnModal({
     const [columnType, setColumnType] = useState<'numeric' | 'boolean' | 'text'>(editingColumn?.type || 'numeric');
     const [isBlacklist, setIsBlacklist] = useState(editingColumn?.isBlacklist || false);
     const [error, setError] = useState("");
+    const [chipFilter, setChipFilter] = useState("");
+    const formulaRef = useRef<HTMLInputElement>(null);
 
     // Update form state when editingColumn changes (switching between add/edit mode)
     useEffect(() => {
         if (editingColumn) {
-            // Edit mode - pre-fill with existing values
             setColumnName(editingColumn.name);
             setFormula(editingColumn.formula);
             setColumnType(editingColumn.type);
             setIsBlacklist(editingColumn.isBlacklist || false);
         } else {
-            // Add mode - reset to empty
             setColumnName("");
             setFormula("");
             setColumnType('numeric');
             setIsBlacklist(false);
         }
-        setError(""); // Clear any errors when switching modes
+        setError("");
     }, [editingColumn]);
 
     const resetForm = () => {
@@ -61,11 +69,19 @@ export default function ComputedColumnModal({
         setModalStatus(false);
     };
 
+    // Columns this formula may reference: CSV columns and earlier non-text computed columns.
+    const numericFields = formulaFieldsFor(existingFields, computedColumns, editingColumn?.name);
+
+    // Live check while typing (same validator as on submit), shown once there's something to check.
+    const liveCheck = useMemo(() => {
+        if (columnType === 'text' || !formula.trim()) return null;
+        return validateFormula(formula, columnType, numericFields);
+    }, [formula, columnType, numericFields]);
+
     const handleSubmit = (event: FormEvent) => {
         event.preventDefault();
         setError("");
 
-        // Validate column name
         if (!columnName.trim()) {
             setError("Please enter a column name.");
             return;
@@ -85,35 +101,24 @@ export default function ComputedColumnModal({
             return;
         }
 
-        // For text columns, no formula validation needed
         if (columnType === 'text') {
-            onAdd({
-                name: trimmedName,
-                formula: '', // Empty formula for text columns
-                type: columnType,
-                isBlacklist: false // Text columns cannot be blacklist
-            });
-
-            // Reset form and close
+            onAdd({ name: trimmedName, formula: '', type: columnType, isBlacklist: false });
             resetForm();
             setModalStatus(false);
             return;
         }
 
-        // Validate formula for numeric and boolean types
         if (!formula.trim()) {
             setError("Please enter a formula.");
             return;
         }
 
-        // Validate that referenced columns exist
         const validationError = validateFormula(formula, columnType, numericFields);
         if (validationError) {
             setError(validationError);
             return;
         }
 
-        // Add or update the computed column
         onAdd({
             name: trimmedName,
             formula: formula.trim(),
@@ -121,211 +126,194 @@ export default function ComputedColumnModal({
             isBlacklist: columnType === 'boolean' ? isBlacklist : false // Only boolean columns can be blacklist
         });
 
-        // Reset form and close
         resetForm();
         setModalStatus(false);
     };
 
-    // Columns this formula may reference: CSV columns and earlier non-text computed columns.
-    const numericFields = formulaFieldsFor(existingFields, computedColumns, editingColumn?.name);
+    /** Insert a column name at the cursor (or the end), with spacing. */
+    const insertField = (field: string) => {
+        const el = formulaRef.current;
+        const start = el?.selectionStart ?? formula.length;
+        const end = el?.selectionEnd ?? formula.length;
+        const before = formula.slice(0, start);
+        const after = formula.slice(end);
+        const pre = before && !before.endsWith(' ') ? ' ' : '';
+        const post = after && !after.startsWith(' ') ? ' ' : '';
+        const next = before + pre + field + post + after;
+        setFormula(next);
+        requestAnimationFrame(() => {
+            if (!el) return;
+            const pos = (before + pre + field + post).length;
+            el.focus();
+            el.setSelectionRange(pos, pos);
+        });
+    };
+
+    const visibleChips = numericFields.filter(f => f.toLowerCase().includes(chipFilter.toLowerCase()));
 
     return (
-        <div className="fixed inset-0 flex items-center justify-center backdrop-blur-[6px] z-50">
-            <div className="relative flex flex-col items-center justify-center w-5/6 md:w-2/5 h-auto py-8 bg-slate-800/80 md:bg-slate-800/75 backdrop-blur-[60px] md:backdrop-blur-2xl rounded-xl border-2 border-green-600/50 gap-4">
-                <div className="w-5/6">
-                    <h1 className={`${rethinkSans.className} antialiased font-extrabold text-2xl md:text-3xl`} style={{ color: '#228B22', textShadow: '0 2px 4px rgba(0, 0, 0, 0.3)' }}>
-                        {isEditMode ? 'Edit Computed Column' : 'Add Computed Column'}
-                    </h1>
-                    <p className="text-xs text-gray-400 mt-2">
-                        {isEditMode ? 'Update the formula or condition for this column.' : 'Create a numeric formula, boolean condition, or free-text column.'}
-                    </p>
+        <Dialog
+            size="lg"
+            title={isEditMode ? 'Edit Computed Column' : 'Add Computed Column'}
+            description={isEditMode ? 'Update the formula or condition for this column.' : 'Create a numeric formula, boolean condition, or free-text column.'}
+            onClose={handleClose}
+            icon={<span className="flex w-10 h-10 items-center justify-center rounded-full bg-brand/15"><VariableIcon className="w-5 h-5 text-brand" /></span>}
+            footer={
+                <>
+                    <Button variant="ghost" onClick={handleClose}>Cancel</Button>
+                    <Button variant="primary" type="submit" form="computed-column-form">
+                        {isEditMode ? <><CheckIcon className="w-4 h-4" /> Save Changes</> : <><PlusIcon className="w-4 h-4" /> Add Column</>}
+                    </Button>
+                </>
+            }
+        >
+            <form id="computed-column-form" className="space-y-5 pb-3" onSubmit={handleSubmit}>
+                <div>
+                    <label htmlFor="columnName" className="block text-sm font-medium text-fg mb-1.5">Column name</label>
+                    <TextInput
+                        id="columnName"
+                        name="columnName"
+                        type="text"
+                        autoFocus
+                        placeholder="e.g., Combined Score"
+                        value={columnName}
+                        onChange={(e) => setColumnName(e.target.value)}
+                    />
+                    {isEditMode && <p className="text-xs text-fg-muted mt-1.5">You can rename this column. Data will be preserved.</p>}
                 </div>
 
-                <form className="w-5/6 space-y-4" onSubmit={handleSubmit}>
-                    {/* Column Name Input */}
-                    <div>
-                        <label htmlFor="columnName" className="text-xs md:text-sm font-medium">Column Name</label>
-                        <input
-                            id="columnName"
-                            name="columnName"
-                            type="text"
-                            className="w-full h-12 rounded-md bg-slate-800 mt-1 border border-slate-600 px-4 focus:outline-none focus:border-green-500 text-[16px] md:text-base"
-                            placeholder="e.g., Combined Score"
-                            value={columnName}
-                            onChange={(e) => setColumnName(e.target.value)}
-                        />
-                        {isEditMode && (
-                            <p className="text-xs text-gray-400 mt-1">You can rename this column. Data will be preserved.</p>
-                        )}
-                    </div>
-
-                    {/* Column Type Selector */}
-                    <div>
-                        <label className="text-xs md:text-sm font-medium">Column Type</label>
-                        <div className="flex gap-4 mt-2">
-                            <label className={`flex items-center gap-2 ${isEditMode ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'}`}>
-                                <input
-                                    type="radio"
-                                    name="columnType"
-                                    value="numeric"
-                                    checked={columnType === 'numeric'}
-                                    onChange={(e) => setColumnType('numeric')}
-                                    className="w-4 h-4 text-green-600 focus:ring-green-500 focus:ring-2"
-                                    disabled={isEditMode}
-                                />
-                                <span className="text-sm">Numeric Formula</span>
-                            </label>
-                            <label className={`flex items-center gap-2 ${isEditMode ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'}`}>
-                                <input
-                                    type="radio"
-                                    name="columnType"
-                                    value="boolean"
-                                    checked={columnType === 'boolean'}
-                                    onChange={(e) => setColumnType('boolean')}
-                                    className="w-4 h-4 text-green-600 focus:ring-green-500 focus:ring-2"
-                                    disabled={isEditMode}
-                                />
-                                <span className="text-sm">Boolean Condition</span>
-                            </label>
-                            <label className={`flex items-center gap-2 ${isEditMode ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'}`}>
-                                <input
-                                    type="radio"
-                                    name="columnType"
-                                    value="text"
-                                    checked={columnType === 'text'}
-                                    onChange={(e) => setColumnType('text')}
-                                    className="w-4 h-4 text-green-600 focus:ring-green-500 focus:ring-2"
-                                    disabled={isEditMode}
-                                />
-                                <span className="text-sm">Text</span>
-                            </label>
-                        </div>
-                        {isEditMode && (
-                            <p className="text-xs text-gray-500 mt-1">Column type cannot be changed when editing</p>
-                        )}
-                    </div>
-
-                    {/* Blacklist checkbox - Only for Boolean type */}
-                    {columnType === 'boolean' && (
-                        <div className="bg-amber-500/10 border border-amber-500/30 rounded-md p-3">
-                            <label className="flex items-start gap-3 cursor-pointer group">
-                                <input
-                                    type="checkbox"
-                                    checked={isBlacklist}
-                                    onChange={(e) => setIsBlacklist(e.target.checked)}
-                                    className="w-4 h-4 mt-0.5 text-red-600 bg-gray-700 border-gray-600 rounded focus:ring-red-500 focus:ring-2 cursor-pointer"
-                                />
-                                <div className="flex-1">
-                                    <span className="text-sm font-medium text-amber-200 group-hover:text-amber-100">
-                                        Blacklist teams that match this condition
-                                    </span>
-                                    <p className="text-xs text-gray-400 mt-1">
-                                        Automatically blacklist teams that satisfy this condition (checkbox checked, Picklist Order = 999).
-                                    </p>
-                                </div>
-                            </label>
-                        </div>
-                    )}
-
-                    {/* Formula Input - Hidden for Text type */}
-                    {columnType !== 'text' && (
-                        <>
-                            <div>
-                                <label htmlFor="formula" className="text-xs md:text-sm font-medium">
-                                    {columnType === 'numeric' ? 'Formula' : 'Condition'}
+                <fieldset>
+                    <legend className="block text-sm font-medium text-fg mb-1.5">Column type</legend>
+                    <div className="grid grid-cols-3 gap-2">
+                        {TYPES.map(t => {
+                            const Icon = t.icon;
+                            const checked = columnType === t.value;
+                            return (
+                                <label
+                                    key={t.value}
+                                    className={clsx(
+                                        'relative flex flex-col gap-1 rounded-xl border p-2.5 sm:p-3 transition-colors focus-within:ring-2 focus-within:ring-brand/40',
+                                        checked ? 'border-brand/60 bg-brand/[0.08]' : 'border-line/10 bg-surface hover:border-line/20',
+                                        isEditMode ? (checked ? 'cursor-default' : 'opacity-40 cursor-not-allowed') : 'cursor-pointer'
+                                    )}
+                                >
+                                    <input
+                                        type="radio"
+                                        name="columnType"
+                                        value={t.value}
+                                        checked={checked}
+                                        onChange={() => setColumnType(t.value)}
+                                        className="absolute inset-0 w-full h-full opacity-0 cursor-[inherit] z-10"
+                                        disabled={isEditMode}
+                                    />
+                                    <Icon className={clsx('w-5 h-5', checked ? 'text-brand' : 'text-fg-muted')} aria-hidden="true" />
+                                    <span className="text-[13px] sm:text-sm font-semibold leading-tight text-fg">{t.label}</span>
+                                    <span className="hidden sm:block text-xs text-fg-subtle">{t.hint}</span>
+                                    {checked && <CheckCircleIcon className="absolute top-2 right-2 w-4 h-4 text-brand" aria-hidden="true" />}
                                 </label>
-                                <input
-                                    id="formula"
-                                    name="formula"
-                                    type="text"
-                                    className="w-full h-12 rounded-md bg-slate-800 mt-1 border border-slate-600 px-4 focus:outline-none focus:border-green-500 text-[16px] md:text-base font-mono"
-                                    placeholder={
-                                        columnType === 'numeric'
-                                            ? "e.g., 0.4 * Auto EPA + 0.6 * Teleop EPA"
-                                            : "e.g., Deep Cage Climb > 0.5"
-                                    }
-                                    value={formula}
-                                    onChange={(e) => setFormula(e.target.value)}
-                                />
-                                <p className="text-xs text-gray-400 mt-1">
-                                    {columnType === 'numeric'
-                                        ? 'Use column names and operators: + - * / ^ ( ) and Math.min/max/abs/round/sqrt  •  Example: EPA ^ 2 or Score ^ 0.5'
-                                        : 'Use column names and operators: > < >= <= == != && || !'}
-                                </p>
-                            </div>
+                            );
+                        })}
+                    </div>
+                    {isEditMode && <p className="text-xs text-fg-subtle mt-1.5">Column type cannot be changed when editing</p>}
+                </fieldset>
 
-                            {/* Available Columns */}
-                            <div className="bg-slate-700/30 rounded-md p-3 max-h-32 overflow-y-auto">
-                                <p className="text-xs font-medium text-gray-300 mb-1">Available Columns:</p>
-                                <div className="flex flex-wrap gap-1">
-                                    {numericFields.map(field => (
-                                        <span
-                                            key={field}
-                                            className="text-xs bg-slate-600/50 px-2 py-1 rounded cursor-pointer hover:bg-slate-600"
-                                            onClick={() => setFormula(prev => prev + (prev ? ' ' : '') + field)}
-                                        >
-                                            {field}
-                                        </span>
-                                    ))}
-                                </div>
-                            </div>
-                        </>
-                    )}
-
-                    {/* Text column description */}
-                    {columnType === 'text' && (
-                        <div className="bg-slate-700/30 rounded-md p-3">
-                            <p className="text-xs text-gray-300">
-                                Text columns allow you to add free-form notes, strategy comments, or qualitative observations per team.
-                                You can edit text values directly in the table.
+                {columnType === 'boolean' && (
+                    <label className={clsx(
+                        'flex items-start gap-3 rounded-xl border p-3 cursor-pointer transition-colors',
+                        isBlacklist ? 'border-danger/40 bg-danger/[0.07]' : 'border-line/10 bg-surface hover:border-line/20'
+                    )}>
+                        <input
+                            type="checkbox"
+                            checked={isBlacklist}
+                            onChange={(e) => setIsBlacklist(e.target.checked)}
+                            className="mt-0.5 w-4 h-4 rounded accent-[rgb(var(--c-danger))] cursor-pointer"
+                        />
+                        <div className="flex-1">
+                            <span className="flex items-center gap-1.5 text-sm font-semibold text-fg">
+                                <NoSymbolIcon className="w-4 h-4 text-danger" aria-hidden="true" />
+                                Blacklist teams that match this condition
+                            </span>
+                            <p className="text-xs text-fg-muted mt-1">
+                                Matching teams are blacklisted automatically (moved out of the picklist).
                             </p>
                         </div>
-                    )}
+                    </label>
+                )}
 
-                    {/* Error Message */}
-                    {error && (
-                        <div className="bg-red-500/10 border border-red-500/30 rounded-md p-3">
-                            <p className="text-sm text-red-400">{error}</p>
-                        </div>
-                    )}
-
-                    {/* Buttons */}
-                    <div className="flex gap-2">
-                        <button
-                            type="submit"
-                            className="flex flex-row items-center justify-center gap-2 flex-1 h-12 rounded-md font-extrabold text-base transition-colors"
-                            style={{ backgroundColor: '#006400', color: '#FFFFFF' }}
-                            onMouseEnter={(e) => e.currentTarget.style.backgroundColor = '#228B22'}
-                            onMouseLeave={(e) => e.currentTarget.style.backgroundColor = '#006400'}
-                        >
-                            {isEditMode ? (
-                                <>
-                                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                                    </svg>
-                                    <p>Save Changes</p>
-                                </>
-                            ) : (
-                                <>
-                                    <PlusIcon className="w-5 h-5" />
-                                    <p>Add Column</p>
-                                </>
+                {columnType !== 'text' ? (
+                    <div>
+                        <label htmlFor="formula" className="block text-sm font-medium text-fg mb-1.5">
+                            {columnType === 'numeric' ? 'Formula' : 'Condition'}
+                        </label>
+                        <div className="relative">
+                            <TextInput
+                                ref={formulaRef}
+                                id="formula"
+                                name="formula"
+                                type="text"
+                                autoComplete="off"
+                                spellCheck={false}
+                                className="font-mono text-[15px] pr-10"
+                                placeholder={columnType === 'numeric' ? "e.g., 0.4 * Auto EPA + 0.6 * Teleop EPA" : "e.g., Deep Cage Climb > 0.5"}
+                                value={formula}
+                                onChange={(e) => setFormula(e.target.value)}
+                            />
+                            {formula.trim() && (
+                                <span className="absolute right-3 top-1/2 -translate-y-1/2" title={liveCheck ?? 'Looks good'}>
+                                    {liveCheck
+                                        ? <ExclamationCircleIcon className="w-5 h-5 text-warn" aria-hidden="true" />
+                                        : <CheckCircleIcon className="w-5 h-5 text-brand" aria-hidden="true" />}
+                                </span>
                             )}
-                        </button>
-                        <button
-                            type="button"
-                            onClick={handleClose}
-                            className="px-4 h-12 rounded-md font-medium text-base bg-slate-600/50 hover:bg-slate-600 transition-colors"
-                        >
-                            Cancel
-                        </button>
-                    </div>
-                </form>
+                        </div>
+                        <p className={clsx('text-xs mt-1.5', liveCheck ? 'text-warn' : 'text-fg-muted')} aria-live="polite">
+                            {liveCheck ?? (columnType === 'numeric'
+                                ? 'Operators: + − * / ^ ( ) and Math.min / max / abs / round / sqrt'
+                                : 'Operators: > < >= <= == != && || !')}
+                        </p>
 
-                <button className="absolute w-8 h-8 right-4 top-4" onClick={handleClose}>
-                    <XMarkIcon className="w-7 h-7 md:w-8 md:h-8 text-slate-400 hover:text-slate-200" />
-                </button>
-            </div>
-        </div>
+                        <div className="mt-3 rounded-xl border border-line/[0.08] bg-surface p-2.5">
+                            <div className="flex items-center justify-between gap-2 mb-2">
+                                <p className="text-xs font-semibold text-fg-muted">Tap a column to insert it</p>
+                                {numericFields.length > 8 && (
+                                    <input
+                                        type="search"
+                                        value={chipFilter}
+                                        onChange={(e) => setChipFilter(e.target.value)}
+                                        placeholder="Filter…"
+                                        aria-label="Filter columns"
+                                        className="h-7 w-32 rounded-lg bg-surface-3 border border-line/10 px-2 text-xs text-fg outline-none focus:border-brand/60"
+                                    />
+                                )}
+                            </div>
+                            <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto">
+                                {visibleChips.map(field => (
+                                    <button
+                                        type="button"
+                                        key={field}
+                                        className="focus-ring text-xs h-7 px-2.5 rounded-lg bg-surface-3 text-fg-muted hover:text-fg hover:bg-brand/15 transition-colors cursor-pointer"
+                                        onClick={() => insertField(field)}
+                                    >
+                                        {field}
+                                    </button>
+                                ))}
+                                {visibleChips.length === 0 && <span className="text-xs text-fg-subtle px-1">No matching columns</span>}
+                            </div>
+                        </div>
+                    </div>
+                ) : (
+                    <div className="rounded-xl border border-line/[0.08] bg-surface p-3 text-sm text-fg-muted">
+                        Text columns hold free-form notes, strategy comments or observations per team. Type straight into the table.
+                    </div>
+                )}
+
+                {error && (
+                    <div className="flex items-start gap-2 rounded-xl border border-danger/30 bg-danger/[0.07] p-3" role="alert">
+                        <ExclamationCircleIcon className="w-5 h-5 shrink-0 text-danger" aria-hidden="true" />
+                        <p className="text-sm text-red-400">{error}</p>
+                    </div>
+                )}
+            </form>
+        </Dialog>
     );
 }
