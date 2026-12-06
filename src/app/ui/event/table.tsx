@@ -543,7 +543,7 @@ const Table = forwardRef<TableHandle, {
                                      style={{ width: col.width, minWidth: col.width, ...(frozen ? { left: col.left! } : {}) }}>
                                     {isComputed && (onEditComputedColumn || onDeleteComputedColumn) && (
                                         <div className={clsx(
-                                            'flex items-center order-first',
+                                            'flex items-center order-first shrink-0',
                                             'sm:opacity-0 sm:group-hover/header:opacity-100 sm:focus-within:opacity-100 transition-opacity'
                                         )}>
                                             {computedColumn!.type !== 'text' && onEditComputedColumn && (
@@ -599,6 +599,7 @@ const Table = forwardRef<TableHandle, {
                                         ) : (
                                             <span className={clsx(
                                                 'line-clamp-2 leading-tight font-semibold [overflow-wrap:anywhere] sm:[overflow-wrap:normal]',
+                                                isComputed && 'min-w-[3ch]',
                                                 phone ? 'text-[11px] [overflow-wrap:normal]' : 'text-xs',
                                                 isComputed && 'text-fg'
                                             )}>{name}</span>

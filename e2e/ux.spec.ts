@@ -1,6 +1,6 @@
 import { test, expect, Page } from '@playwright/test';
 import {
-    apiGet, cleanupQaPicklists, createPicklistFromCsv, orderInput, qaName, row, rows, teamOrder, trackConsoleErrors, waitForSaved,
+    addComputedColumn, apiGet, cleanupQaPicklists, createPicklistFromCsv, orderInput, qaName, row, rows, teamOrder, trackConsoleErrors, waitForSaved,
 } from './helpers';
 
 /*
@@ -131,6 +131,21 @@ test.describe('Desktop UX', () => {
         await page.keyboard.press('Escape');
         await expect(page.getByRole('dialog')).toHaveCount(0);
     });
+});
+
+test.describe('Computed column headers', () => {
+    // The header also holds the formula icon and edit/delete buttons; a short name
+    // used to be squeezed to zero width.
+    for (const viewport of [{ width: 1600, height: 1000 }, { width: 390, height: 844 }]) {
+        test(`name stays readable at ${viewport.width}px`, async ({ page }) => {
+            await createPicklistFromCsv(page, DATA, qaName('ux-header'));
+            await addComputedColumn(page, { name: 'Score', type: 'Numeric Formula', formula: 'Epa Auto Fuel * 2' });
+            await page.setViewportSize(viewport);
+            const label = page.getByRole('columnheader').filter({ has: page.getByTitle(/^Score/) }).getByText('Score', { exact: true });
+            await label.scrollIntoViewIfNeeded();
+            await expect.poll(async () => (await label.boundingBox())?.width ?? 0).toBeGreaterThan(25);
+        });
+    }
 });
 
 test.describe('Phone (touch)', () => {
