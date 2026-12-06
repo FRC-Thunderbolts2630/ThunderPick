@@ -140,32 +140,38 @@ export const byTeam = (data: CSVRowData[]) => new Map(data.map(r => [r.teamNumbe
 export const num = (r: CSVRowData, f: string) => getFieldValue(r, f) as number;
 
 /**
- * What the three summary cards should show, from the data alone (never the picklist order):
+ * What the four summary cards should show, from the data alone (never the picklist order):
  *   best pick         = highest Epa Total Points + Tba Opr
  *   best auto bot     = highest Auto Fuel Only
+ *   best teleop bot   = highest Teleop Fuel Only, or Epa Teleop Fuel when no team has Teleop Fuel Only
  *   best reliable bot = lowest Robot No Show + Minor Issue + Major Issue + Robot Stuck,
  *                       ties -> higher Epa Total Points + Tba Opr
- * Exact ties go to the lower team number. Blacklisted teams (order 999) are ignored.
+ * Exact ties go to the lower team number. Blacklisted (999) and picked (998) teams are ignored.
  */
 export function expectedSummary(data: CSVRowData[]) {
     const v = (r: CSVRowData, f: string) => Number(getFieldValue(r, f)) || 0;
     const strength = (r: CSVRowData) => v(r, 'Epa Total Points') + v(r, 'Tba Opr');
     const issues = (r: CSVRowData) => ['Robot No Show', 'Minor Issue', 'Major Issue', 'Robot Stuck'].reduce((s, f) => s + v(r, f), 0);
-    const active = [...data.filter(r => r.picklistOrder !== 999)].sort((a, b) => a.teamNumber - b.teamNumber);
+    const active = [...data.filter(r => r.picklistOrder !== 999 && r.picklistOrder !== 998)].sort((a, b) => a.teamNumber - b.teamNumber);
     const top = (better: (a: CSVRowData, b: CSVRowData) => boolean) =>
         active.reduce((best, r) => (better(r, best) ? r : best)).teamNumber;
     return {
         pick: top((a, b) => strength(a) > strength(b)),
         auto: top((a, b) => v(a, 'Auto Fuel Only') > v(b, 'Auto Fuel Only')),
+        teleop: (() => {
+            const f = data.some(r => typeof getFieldValue(r, 'Teleop Fuel Only') === 'number') ? 'Teleop Fuel Only' : 'Epa Teleop Fuel';
+            return top((a, b) => v(a, f) > v(b, f));
+        })(),
         reliable: top((a, b) => issues(a) < issues(b) || (issues(a) === issues(b) && strength(a) > strength(b))),
     };
 }
 
-/** Assert the three summary cards against expectedSummary(data). */
+/** Assert the four summary cards against expectedSummary(data). */
 export async function expectSummaryCards(page: Page, data: CSVRowData[]) {
     const e = expectedSummary(data);
     await expect(page.getByTestId('best-pick')).toHaveText(String(e.pick));
     await expect(page.getByTestId('best-auto-bot')).toHaveText(String(e.auto));
+    await expect(page.getByTestId('best-teleop-bot')).toHaveText(String(e.teleop));
     await expect(page.getByTestId('best-reliable-bot')).toHaveText(String(e.reliable));
 }
 /** How the table displays a value (numbers with 2 decimals, Rank as an integer, blank as "-"). */

@@ -2,7 +2,7 @@ import { test, expect, Page } from '@playwright/test';
 import { getFieldValue } from '../src/app/lib/csv-parser';
 import { CSVRowData } from '../src/app/lib/types';
 import {
-    addComputedColumn, apiGet, byTeam, cell, cleanupQaPicklists, createPicklistFromCsv, expectedSummary,
+    addComputedColumn, apiGet, byTeam, cell, cleanupQaPicklists, createPicklistFromCsv, createPicklistFromPaste, expectedSummary,
     expectSummaryCards, fmt, header, keyboardDrag, loadFixture, metricFields, num, orderInput, qaName, row, rows, sortedBy, teamOrder,
     trackConsoleErrors, uploadCsv, waitForSaved, fixtureAsTsv,
 } from './helpers';
@@ -228,6 +228,19 @@ test.describe('2026 season data (74 teams)', () => {
         expect(again.data).toHaveLength(saved.data.length);
     });
 
+    test('best teleop uses Teleop Fuel Only, falling back to EPA teleop', async ({ page }) => {
+        // Team 200 leads scouted Teleop Fuel Only; team 100 leads EPA teleop.
+        await createPicklistFromPaste(page,
+            'Team\tTeleop Fuel Only\tEpa Teleop Fuel\n100\t10\t90\n200\t50\t20\n300\t30\t40\n',
+            qaName('season2026-teleop'));
+        await expect(page.getByTestId('best-teleop-bot')).toHaveText('200');
+        await expect(page.getByRole('listitem').filter({ has: page.getByTestId('best-teleop-bot') })).toContainText('Teleop fuel');
+
+        await createPicklistFromPaste(page, 'Team\tEpa Teleop Fuel\n100\t90\n200\t20\n300\t40\n', qaName('season2026-teleop-epa'));
+        await expect(page.getByTestId('best-teleop-bot')).toHaveText('100');
+        await expect(page.getByRole('listitem').filter({ has: page.getByTestId('best-teleop-bot') })).toContainText('EPA teleop');
+    });
+
     test('summary cards follow the data, not the picklist order', async ({ page }) => {
         await createPicklistFromCsv(page, 'season-2026.csv', qaName('season2026-summary'));
         await expect(rows(page)).toHaveCount(base.data.length);
@@ -237,7 +250,7 @@ test.describe('2026 season data (74 teams)', () => {
         // --- reordering never moves the cards (regression: best reliable bot followed the picklist order) ---
         await header(page, 'Picklist Order').click();
         const visible = await teamOrder(page);
-        const winners = [initial.pick, initial.auto, initial.reliable];
+        const winners = [initial.pick, initial.auto, initial.teleop, initial.reliable];
         const mover = visible.slice(40).find(t => !winners.includes(t))!;
         await keyboardDrag(page, mover, -visible.indexOf(mover));
         await expect.poll(async () => (await teamOrder(page))[0]).toBe(mover);
@@ -264,7 +277,7 @@ test.describe('2026 season data (74 teams)', () => {
         // --- blacklisting a winner moves that card to the next team; un-blacklisting brings it back ---
         let state = base.data;
         const blacklisted: number[] = [];
-        for (const card of ['pick', 'auto', 'reliable'] as const) {
+        for (const card of ['pick', 'auto', 'teleop', 'reliable'] as const) {
             const team = expectedSummary(state)[card];
             await page.getByLabel(`Blacklist team ${team}`).check();
             await expect(row(page, team)).toHaveAttribute('data-blacklisted', 'true');

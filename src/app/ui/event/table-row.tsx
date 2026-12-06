@@ -2,8 +2,9 @@
 
 import clsx from 'clsx';
 import { useState, memo } from "react";
-import { ChevronDownIcon, ChevronUpIcon, EllipsisVerticalIcon, ExclamationTriangleIcon, NoSymbolIcon } from "@heroicons/react/20/solid";
-import { BLACKLIST_ORDER, CSVRowData } from "@/app/lib/types";
+import { CheckCircleIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, EllipsisVerticalIcon, ExclamationTriangleIcon, NoSymbolIcon } from "@heroicons/react/20/solid";
+import { CheckCircleIcon as CheckCircleOutline } from "@heroicons/react/24/outline";
+import { CSVRowData, isAvailable, isBlacklisted, isPicked } from "@/app/lib/types";
 import { getFieldValue } from "@/app/lib/csv-parser";
 import { ColumnSpec, heatColor, leadWidth, lowerIsBetter } from "@/app/ui/event/columns";
 
@@ -29,8 +30,8 @@ export type RowUI = {
     dropRank: number | null;
     /** Horizontal scroll at drag start, to keep frozen cells in view while the row floats. */
     dragView: DragView;
-    /** Shows the "Blacklisted (n)" divider above this row. */
-    blacklistDivider: number | null;
+    /** Shows the "Picked (n)" or "Blacklisted (n)" group divider above this row. */
+    groupDivider: { kind: 'picked' | 'blacklisted'; count: number } | null;
 };
 
 const TableRow = memo(function TableRow({
@@ -40,6 +41,7 @@ const TableRow = memo(function TableRow({
     updatePicklistOrder,
     updateTextValue,
     toggleBlacklisted,
+    togglePicked,
     onOpenMenu,
     onSelect,
     dragHandleProps,
@@ -53,6 +55,7 @@ const TableRow = memo(function TableRow({
     updatePicklistOrder: (teamNumber: number, newOrder: number) => void,
     updateTextValue: (teamNumber: number, columnName: string, value: string) => void,
     toggleBlacklisted: (teamNumber: number, blacklisted: boolean) => void,
+    togglePicked: (teamNumber: number, picked: boolean) => void,
     onOpenMenu: (teamNumber: number, anchor: DOMRect | { x: number; y: number }) => void,
     onSelect: (teamNumber: number) => void,
     dragHandleProps: Record<string, unknown> | null | undefined,
@@ -60,9 +63,11 @@ const TableRow = memo(function TableRow({
     hasDuplicatePicklistOrder?: boolean,
     ui: RowUI,
 }) {
-    // Blacklisted teams have picklistOrder 999.
-    const isActive = data.picklistOrder !== BLACKLIST_ORDER;
-    const { selected, highlighted, phone, heatmap, dropRank, dragView, blacklistDivider } = ui;
+    // Blacklisted teams have picklistOrder 999, picked teams 998; both are out of the picklist.
+    const isActive = isAvailable(data);
+    const blacklisted = isBlacklisted(data);
+    const picked = isPicked(data);
+    const { selected, highlighted, phone, heatmap, dropRank, dragView, groupDivider } = ui;
 
     // Draft values while an input is focused, so typing isn't interrupted by re-renders.
     const [draftPicklistOrder, setDraftPicklistOrder] = useState<string | null>(null);
@@ -106,6 +111,11 @@ const TableRow = memo(function TableRow({
                     {dropRank !== null ? (
                         <span className="inline-flex items-center justify-center h-8 min-w-[2.75rem] px-2 rounded-lg bg-brand text-on-brand font-display font-bold tabular-nums text-sm shadow-glow">
                             #{dropRank}
+                        </span>
+                    ) : picked ? (
+                        <span className="inline-flex items-center justify-center h-8 w-10 rounded-lg bg-violet-400/10 border border-violet-400/30 text-violet-300" title="Picked by an alliance — not in the picklist">
+                            <CheckIcon className="w-4 h-4" aria-hidden="true" />
+                            <span className="sr-only">Picked</span>
                         </span>
                     ) : !isActive ? (
                         <span className="inline-flex items-center justify-center h-8 w-10 rounded-lg border border-dashed border-danger/30 text-danger/80 text-sm" title="Blacklisted — not in the picklist">
@@ -192,8 +202,8 @@ const TableRow = memo(function TableRow({
                     <button
                         type="button"
                         className={clsx(
-                            'focus-ring flex-1 min-w-0 flex items-center gap-1.5 h-9 rounded-md text-left',
-                            phone && 'active:bg-surface-3'
+                            'focus-ring min-w-0 flex items-center gap-1.5 h-9 rounded-md text-left',
+                            phone ? 'active:bg-surface-3 pr-0.5' : 'cursor-default'
                         )}
                         onClick={(e) => {
                             e.stopPropagation();
@@ -207,34 +217,53 @@ const TableRow = memo(function TableRow({
                             data-testid="team-number"
                             className={clsx(
                                 'font-display font-bold tabular-nums tracking-tight',
-                                phone ? 'text-[15px]' : 'text-base',
-                                isActive ? 'text-fg' : 'text-fg-muted line-through decoration-danger/60 decoration-2'
+                                // fixed width (5 digits) so the picked toggles line up
+                                phone ? 'text-[15px] min-w-[2.9em]' : 'text-base min-w-[3em]',
+                                isActive ? 'text-fg' : picked ? 'text-fg-muted' : 'text-fg-muted line-through decoration-danger/60 decoration-2'
                             )}
                         >{data.teamNumber}</span>
-                        {!isActive && <NoSymbolIcon className="w-3.5 h-3.5 shrink-0 text-danger" aria-hidden="true" />}
-                        {phone && <EllipsisVerticalIcon className="w-4 h-4 shrink-0 -ml-0.5 text-fg-subtle" aria-hidden="true" />}
+                        {blacklisted && <NoSymbolIcon className="w-3.5 h-3.5 shrink-0 text-danger" aria-hidden="true" />}
+                        {phone && <EllipsisVerticalIcon className="w-4 h-4 shrink-0 -ml-1 text-fg-subtle" aria-hidden="true" />}
                     </button>
+                    {/* Picked toggle: one tap/click, right next to the team number. */}
+                    <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); onSelect(data.teamNumber); togglePicked(data.teamNumber, !picked); }}
+                        aria-pressed={picked}
+                        aria-label={`Mark team ${data.teamNumber} as picked`}
+                        title={picked ? `Team ${data.teamNumber} is picked — click to return it to the picklist (P)` : `Mark team ${data.teamNumber} as picked by an alliance (P)`}
+                        className={clsx(
+                            'focus-ring shrink-0 flex items-center justify-center rounded-full transition-[color,background-color,opacity] cursor-pointer',
+                            phone ? 'w-8 h-8 -ml-0.5' : 'w-7 h-7',
+                            picked
+                                ? 'text-violet-300 hover:bg-violet-400/15'
+                                : clsx('text-fg-subtle hover:text-violet-300 hover:bg-violet-400/10', !phone && 'opacity-50 group-hover/row:opacity-100 focus-visible:opacity-100', selected && 'opacity-100')
+                        )}
+                    >
+                        {picked ? <CheckCircleIcon className={phone ? 'w-6 h-6' : 'w-[22px] h-[22px]'} /> : <CheckCircleOutline className={phone ? 'w-6 h-6' : 'w-[22px] h-[22px]'} />}
+                    </button>
+                    <span className="flex-1" aria-hidden="true" />
                     {!phone && (
                         <>
                             <label
                                 className={clsx(
                                     'relative flex items-center justify-center w-8 h-8 rounded-md cursor-pointer transition-[opacity,background-color] duration-150',
-                                    isActive ? 'opacity-0 group-hover/row:opacity-100 focus-within:opacity-100 hover:bg-danger/10' : 'opacity-100 hover:bg-danger/15',
+                                    !blacklisted ? 'opacity-0 group-hover/row:opacity-100 focus-within:opacity-100 hover:bg-danger/10' : 'opacity-100 hover:bg-danger/15',
                                     selected && 'opacity-100'
                                 )}
-                                title={isActive ? `Blacklist team ${data.teamNumber}` : `Restore team ${data.teamNumber}`}
+                                title={blacklisted ? `Restore team ${data.teamNumber}` : `Blacklist team ${data.teamNumber}`}
                                 onClick={stopDrag}
                             >
                                 <input
                                     type="checkbox"
-                                    checked={!isActive}
+                                    checked={blacklisted}
                                     className="peer absolute inset-0 opacity-0 cursor-pointer"
                                     onChange={(event) => toggleBlacklisted(data.teamNumber, event.target.checked)}
                                     aria-label={`Blacklist team ${data.teamNumber}`}
                                 />
                                 <NoSymbolIcon className={clsx(
                                     'w-[18px] h-[18px] pointer-events-none transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-brand/70 rounded-full',
-                                    isActive ? 'text-fg-subtle' : 'text-danger'
+                                    blacklisted ? 'text-danger' : 'text-fg-subtle'
                                 )} />
                             </label>
                             <button
@@ -355,7 +384,8 @@ const TableRow = memo(function TableRow({
         <div
             data-testid="table-row"
             data-team={data.teamNumber}
-            data-blacklisted={!isActive}
+            data-blacklisted={blacklisted}
+            data-picked={picked}
             role="row"
             aria-selected={selected}
             className="flex flex-col w-max"
@@ -369,14 +399,21 @@ const TableRow = memo(function TableRow({
                 onOpenMenu(data.teamNumber, { x: e.clientX, y: e.clientY });
             }}
         >
-            {blacklistDivider !== null && !isDragging && (
-                <div className="flex items-center h-9 border-t border-danger/20 bg-danger/[0.04]">
-                    <div className="sticky left-0 flex items-center gap-2 px-3 text-xs font-semibold uppercase tracking-wider text-danger/90">
-                        <NoSymbolIcon className="w-3.5 h-3.5" aria-hidden="true" />
-                        Blacklisted <span className="text-fg-subtle font-medium normal-case tracking-normal">· {blacklistDivider} team{blacklistDivider === 1 ? '' : 's'} · not in the picklist</span>
+            {groupDivider !== null && !isDragging && (groupDivider.kind === 'picked' ? (
+                <div className="flex items-center h-9 border-t border-violet-400/20 bg-violet-400/[0.05]" data-testid="picked-divider">
+                    <div className="sticky left-0 flex items-center gap-2 px-3 text-xs font-semibold uppercase tracking-wider text-violet-300">
+                        <CheckCircleIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                        Picked <span className="text-fg-subtle font-medium normal-case tracking-normal">· {groupDivider.count} team{groupDivider.count === 1 ? '' : 's'} · already on an alliance</span>
                     </div>
                 </div>
-            )}
+            ) : (
+                <div className="flex items-center h-9 border-t border-danger/20 bg-danger/[0.04]" data-testid="blacklist-divider">
+                    <div className="sticky left-0 flex items-center gap-2 px-3 text-xs font-semibold uppercase tracking-wider text-danger/90">
+                        <NoSymbolIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                        Blacklisted <span className="text-fg-subtle font-medium normal-case tracking-normal">· {groupDivider.count} team{groupDivider.count === 1 ? '' : 's'} · not in the picklist</span>
+                    </div>
+                </div>
+            ))}
             <div
                 className={clsx(
                     'group/row relative flex flex-row items-stretch border-b border-line/[0.06] transition-[background-color,box-shadow] duration-150',
@@ -394,7 +431,7 @@ const TableRow = memo(function TableRow({
                     {/* status stripe */}
                     <span className={clsx(
                         'absolute left-0 top-0 bottom-0 w-[3px] transition-colors',
-                        selected || isDragging ? 'bg-brand' : !isActive ? 'bg-danger/70' : highlighted ? 'bg-info' : 'bg-transparent'
+                        selected || isDragging ? 'bg-brand' : blacklisted ? 'bg-danger/70' : picked ? 'bg-violet-400/70' : highlighted ? 'bg-info' : 'bg-transparent'
                     )} aria-hidden="true" />
                     <div
                         {...(dragHandleProps ?? {})}
