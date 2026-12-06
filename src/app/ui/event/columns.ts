@@ -48,6 +48,9 @@ export function layoutColumns(fields: string[], computedColumns: ComputedColumn[
             const perLine = Math.ceil(name.length / 2);
             const chars = Math.max(longestWord, perLine);
             width = phone ? clamp(chars * 7 + 26, 78, 124) : clamp(chars * 7.4 + 40, 96, 172);
+            // Computed headers also hold the formula icon and the edit/delete buttons;
+            // widen them so the name itself stays readable.
+            if (computed) width += phone ? 62 : 66;
         }
 
         const frozen = kind === 'order' || kind === 'team' || (kind === 'rank' && wide);
