@@ -1,14 +1,23 @@
-import type { Metadata } from "next";
-import { inter } from "@/app/ui/fonts";
+import type { Metadata, Viewport } from "next";
+import { inter, rethinkSans } from "@/app/ui/fonts";
 import { Analytics } from "@vercel/analytics/react"
 import Script from "next/script";
 import "./globals.css";
+import Providers from "@/app/providers";
 
 
 export const metadata: Metadata = {
   title: 'ThunderPick - FRC Alliance Selection',
   description: 'Upload CSV data, create computed columns, and build your perfect FRC alliance picklist',
   metadataBase: new URL('https://quick-pick-psi.vercel.app/'),
+};
+
+export const viewport: Viewport = {
+  width: 'device-width',
+  initialScale: 1,
+  viewportFit: 'cover',
+  themeColor: '#090C12',
+  colorScheme: 'dark',
 };
 
 export default function RootLayout({
@@ -20,10 +29,9 @@ export default function RootLayout({
     <html lang="en">
       <head>
         <link rel="icon" href="/icon.png" sizes="any" />
-        <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
       </head>
       <body
-        className={`${inter.className} antialiased dark bg-[#0d111b]`}
+        className={`${inter.variable} ${rethinkSans.variable} font-sans antialiased dark bg-bg text-fg`}
       >
         <Script
           id="clarity-script"
@@ -39,7 +47,7 @@ export default function RootLayout({
           }}
         />
         <Analytics />
-        {children}
+        <Providers>{children}</Providers>
       </body>
     </html>
   );

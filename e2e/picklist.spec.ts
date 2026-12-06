@@ -21,7 +21,7 @@ let consoleErrors: string[] = [];
 
 test.beforeEach(async ({ page }) => {
     consoleErrors = trackConsoleErrors(page);
-    page.on('dialog', d => d.accept()); // confirm() prompts: delete column / picklist
+    page.on('dialog', d => d.accept()); // native dialogs (beforeunload); deletes use the in-app confirm dialog
 });
 
 test.afterEach(async () => {
@@ -320,6 +320,7 @@ test.describe('Computed columns and Update Data', () => {
         // delete a column used by another column -> dependent shows "-"
         const renamedHeader = page.locator('.group\\/header', { has: header(page, 'Auto x2') });
         await renamedHeader.getByTitle('Delete computed column').click();
+        await page.getByRole('alertdialog').getByRole('button', { name: 'Delete column' }).click();
         await expect(header(page, 'Auto x2')).toHaveCount(0);
         await expect(cell(page, t0, 'Quad Auto')).toHaveText('-');
 
@@ -423,7 +424,8 @@ test.describe('Team collaboration', () => {
         const keepRow = page.locator(`[data-testid="home-picklist"][data-picklist-name="${keep}"]`);
         await expect(dropRow).toBeVisible();
         await dropRow.hover();
-        await dropRow.getByRole('button', { name: `Delete picklist ${drop}` }).click(); // confirm() auto-accepted
+        await dropRow.getByRole('button', { name: `Delete picklist ${drop}` }).click();
+        await page.getByRole('alertdialog').getByRole('button', { name: 'Delete picklist' }).click();
         await expect(dropRow).toHaveCount(0);
         await expect(keepRow).toBeVisible();
 
@@ -436,11 +438,11 @@ test.describe('Team collaboration', () => {
         await expect.poll(() => new URL(page.url()).searchParams.get('id')).toBeNull();
 
         // cancelling the confirm keeps the picklist
-        page.removeAllListeners('dialog');
-        page.once('dialog', d => d.dismiss());
         await page.goto('/');
         await keepRow.hover();
         await keepRow.getByRole('button', { name: `Delete picklist ${keep}` }).click();
+        await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
+        await expect(page.getByRole('alertdialog')).toHaveCount(0);
         await expect(keepRow).toBeVisible();
         expect((await request.get(`/api/picklists/${keepId}`)).status()).toBe(200);
     });

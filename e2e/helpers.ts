@@ -121,7 +121,7 @@ export const header = (page: Page, name: string) =>
 
 /** Move a row with the keyboard (drag handle): Space, arrows, Space. */
 export async function keyboardDrag(page: Page, team: number, steps: number) {
-    const handle = row(page, team).locator('xpath=..');
+    const handle = page.getByLabel(`Drag to reorder team ${team}`, { exact: true });
     await handle.focus();
     await page.keyboard.press('Space');
     for (let i = 0; i < Math.abs(steps); i++) {
